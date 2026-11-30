@@ -17,6 +17,9 @@ system and costs no disk space.
 
 - **Disposable by design.** Every change lives in the sandbox's RAM. Closing the
   window frees it all, with nothing to clean up, even after a crash.
+- **Room for big installs.** `--disk 20G` moves the sandbox's changes from RAM to
+  a temporary file on your disk, for apps too big for memory. It's deleted when
+  the window closes.
 - **Your Omarchy, always current.** The guest runs your host's kernel and
   packages, so after `omarchy update` the sandbox matches without any rebuild.
 - **No root, no image, no daemon.** Runs as your user with KVM. Disk use is a
@@ -68,6 +71,7 @@ Open **Sandbox** from the app grid (Super+Alt+Space), or:
 ```bash
 omarchy-sandbox                         # open a sandbox
 omarchy-sandbox --no-net                # no network at all
+omarchy-sandbox --disk 20G              # room for big installs, on disk instead of RAM
 OMARCHY_SANDBOX_MEM=4G omarchy-sandbox  # more RAM for the guest (default 3G)
 ```
 
@@ -82,12 +86,38 @@ The desktop is up about 8 seconds later. Several sandboxes can run at once.
 | Move files in or out | Use `~/Sandbox` on either side |
 | End the sandbox | Close the window |
 
+### Where installed apps go
+
+Everything the sandbox writes (packages, downloads, files in its home folder)
+goes to a throwaway layer on top of your read-only system. By default that layer
+is RAM, capped at half the guest's memory: about **1.4 GB** of changes with the
+default 3 GB. That's plenty for most apps, but a big download fails with
+"No space left on device". A package already in your host's pacman cache isn't
+downloaded again, so it only costs its installed size.
+
+For bigger installs (a large IDE, a game, a toolchain), give it a disk:
+
+```bash
+omarchy-sandbox --disk 20G
+```
+
+The sandbox then writes to a sparse file in `~/.cache/omarchy-sandbox/` instead
+of RAM. Sizes are in `G` or `T`.
+
+- **Only real use counts.** A 20G disk only takes the space the guest writes, and
+  files deleted in the guest give their space back.
+- **Still disposable.** The file is deleted when the window closes. One left
+  behind by a crash is removed the next time you launch.
+- **The trade-off:** writes go to your SSD, so they're slower than RAM, and the
+  data is on disk while the sandbox runs.
+
 ## How it works
 
 ```
 host                                    guest (QEMU/KVM window)
 /usr /etc /var /opt ── virtiofs, ──────▶ read-only lower layers
-                       read-only         + tmpfs upper layer = /   (RAM, wiped on close)
+                       read-only         + writable upper layer = /  (RAM, or a disk file with
+                                           --disk; wiped on close)
 ~/Sandbox ─────────── virtiofs ────────▶ ~/Sandbox (read-write)
 clipboard ◀────────── virtio-serial ───▶ clipboard
 your kernel + a 15 MB initramfs ───────▶ boots straight into Omarchy's Hyprland
@@ -95,9 +125,10 @@ your kernel + a 15 MB initramfs ───────▶ boots straight into Oma
 
 - `bin/omarchy-sandbox` starts one `virtiofsd` per shared folder, each confined
   with Landlock to that folder, then QEMU with a GTK window and VirGL.
-- A small mkinitcpio hook (`guest/initcpio`) builds the guest's root in RAM:
-  host folders below, a tmpfs on top, a fresh home from `/etc/skel`, and the
-  host's own services switched off (VPNs, printers, snapshots, timers).
+- A small mkinitcpio hook (`guest/initcpio`) builds the guest's root: host
+  folders below, a tmpfs on top (or, with `--disk`, an ext4 file the host
+  formats and deletes afterwards), a fresh home from `/etc/skel`, and the host's
+  own services switched off (VPNs, printers, snapshots, timers).
 - `bin/omarchy-sandbox-clipboard` runs on both sides to sync the clipboard.
 - `guest/omarchy-sandbox-resize` makes the guest follow the window's size.
 - The repo root is also an Omarchy shell plugin (`manifest.json`, `Handle.qml`)

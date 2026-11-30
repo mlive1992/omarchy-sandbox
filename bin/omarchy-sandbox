@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Open a disposable Omarchy desktop that is wiped when its window closes
-# omarchy:args=[--no-net]
+# omarchy:args=[--no-net] [--disk SIZE]
 
 set -euo pipefail
 
@@ -14,9 +14,22 @@ MEM=${OMARCHY_SANDBOX_MEM:-3G}
 # Boot-time cache rebuilds: the host already did them and the guest throws its copy away.
 MASK=(ldconfig.service systemd-journal-catalog-update.service systemd-update-done.service systemd-hwdb-update.service)
 NET=(-nic user,model=virtio-net-pci)
-[[ ${1:-} == --no-net ]] && NET=(-nic none)
+DISK_SIZE=
 
 die() { echo "omarchy-sandbox: $*" >&2; exit 1; }
+
+while (($#)); do
+  case $1 in
+  --no-net) NET=(-nic none) ;;
+  --disk)
+    DISK_SIZE=${2:-}
+    [[ $DISK_SIZE =~ ^[1-9][0-9]*[GT]$ ]] || die "--disk needs a size like 20G"
+    shift
+    ;;
+  *) die "unknown option: $1 (use --no-net or --disk SIZE)" ;;
+  esac
+  shift
+done
 
 [[ -w /dev/kvm ]] || die "KVM is not available: enable virtualization in your BIOS/UEFI."
 command -v qemu-system-x86_64 >/dev/null && [[ -x /usr/lib/virtiofsd ]] ||
@@ -38,13 +51,35 @@ if [[ ! -s $initrd || -n $(find "$SRC/guest" "$SRC/bin/omarchy-sandbox-clipboard
     die "initramfs build failed, see $CACHE/mkinitcpio.log"
 fi
 
-mkdir -p "$RUN"
+mkdir -p "$RUN" "$CACHE"
 pids=()
+disk=
 cleanup() {
   kill "${pids[@]}" 2>/dev/null || true
   rm -rf "$RUN"
+  [[ -z $disk ]] || rm -f "$disk"
 }
 trap cleanup EXIT
+
+# --disk: the guest's writable layer goes in a sparse file on the host disk
+# instead of RAM, for installs too big for memory. It only takes the space the
+# guest writes and is deleted on close; one left by a crash goes on next launch.
+DISK=()
+for old in "$CACHE"/disk-*.img; do
+  [[ -e $old ]] || continue
+  pid=${old##*/disk-}
+  kill -0 "${pid%.img}" 2>/dev/null || rm -f "$old"
+done
+if [[ -n $DISK_SIZE ]]; then
+  disk=$CACHE/disk-$$.img
+  truncate -s "$DISK_SIZE" "$disk"
+  chattr +C "$disk" 2>/dev/null || true # no copy-on-write on btrfs: faster, less fragmentation
+  # No journal: nothing on it has to survive a crash.
+  mkfs.ext4 -q -F -m 0 -O ^has_journal "$disk" || die "could not create the --disk file in $CACHE"
+  # cache=none writes straight to disk: host-cached writes piled gigabytes of
+  # dirty pages into host RAM during big installs.
+  DISK=(-drive "file=$disk,format=raw,if=virtio,cache=none,aio=threads,discard=unmap,detect-zeroes=unmap")
+fi
 
 fsdevs=()
 # serve <tag> <host dir> <landlock rights> [virtiofsd options]
@@ -90,8 +125,8 @@ qemu-system-x86_64 \
   -machine q35,accel=kvm,memory-backend=mem -cpu host -smp "$(($(nproc) / 2))" -m "$MEM" \
   -object "memory-backend-memfd,id=mem,size=$MEM,share=on" \
   -kernel "$kernel" -initrd "$initrd" \
-  -append "console=ttyS0 quiet loglevel=3 rw sbuser=$USER $(printf 'systemd.mask=%s ' "${MASK[@]}")" \
-  "${fsdevs[@]}" \
+  -append "console=ttyS0 quiet loglevel=3 rw sbuser=$USER ${disk:+sbdisk=1} $(printf 'systemd.mask=%s ' "${MASK[@]}")" \
+  "${fsdevs[@]}" "${DISK[@]}" \
   -vga none -device virtio-vga-gl \
   -display gtk,gl=on,show-menubar=off,grab-on-hover=on,zoom-to-fit=on \
   -device virtio-tablet-pci -device virtio-keyboard-pci \

@@ -4,15 +4,25 @@ run_hook() {
     mount_handler=sandbox_mount
 }
 
-# The guest root is a RAM skeleton. Host /usr /etc /var /opt arrive read-only
-# over virtiofs and each gets a tmpfs overlay, so every write dies with the VM.
+# The guest root is a skeleton on a throwaway writable layer: RAM, or with
+# --disk an ext4 disk the host formatted. Host /usr /etc /var /opt arrive
+# read-only over virtiofs, each overlaid by that layer, so every write dies
+# with the VM.
 sandbox_mount() {
     root=$1
     user=${sbuser:-user}
 
-    mount -t tmpfs -o mode=0755 tmpfs "$root"
     mkdir -p /sb
-    mount -t tmpfs -o mode=0700 tmpfs /sb
+    if [ -n "$sbdisk" ]; then
+        for _ in 1 2 3 4 5; do [ -b /dev/vda ] && break; sleep 1; done
+        mount -t ext4 -o noatime,discard /dev/vda /sb || { err "--disk: cannot mount /dev/vda"; launch_interactive_shell; }
+    else
+        mount -t tmpfs tmpfs /sb
+    fi
+    chmod 0700 /sb
+    mkdir -p /sb/root
+    chmod 0755 /sb/root
+    mount --bind /sb/root "$root"
 
     for d in usr etc var opt; do
         mkdir -p "/sb/lower/$d" "/sb/up/$d" "/sb/wk/$d" "$root/$d"
