@@ -16,11 +16,11 @@ Item {
   property var shell: null
   property var manifest: null
 
-  // The hover zone starts in the gap above the window, so it's easy to hit
-  // without covering much of the guest.
-  readonly property int stripAbove: 10
+  // The invisible hover zone starts in the gap above the window, so it's easy to
+  // hit; the bar itself stays inside the window, shaped like its top edge.
+  readonly property int stripAbove: 8
   readonly property int stripInside: 8
-  readonly property int barHeight: 40
+  readonly property int barHeight: 30
 
   readonly property var clients: Hyprland.toplevels.values.map(t => t.lastIpcObject).filter(o => o && o.address)
   readonly property bool anySandbox: clients.some(c => Handles.isSandbox(c.title))
@@ -103,12 +103,12 @@ Item {
           x: dragging ? dragX : modelData.x
           y: (dragging ? dragY : modelData.y) - root.stripAbove
           width: modelData.width
-          height: root.barHeight
+          height: root.stripAbove + root.barHeight
 
           Item {
             id: hit
             width: parent.width
-            height: handle.shown ? root.barHeight : root.stripAbove + root.stripInside
+            height: root.stripAbove + (handle.shown ? root.barHeight : root.stripInside)
           }
 
           // A short dwell, so sweeping past the edge into the guest's own bar doesn't flash the handle.
@@ -125,17 +125,25 @@ Item {
             }
           }
 
+          // The bar covers the window's top edge exactly: same width, top corners
+          // rounded like Hyprland's windows, a hairline below, and it fades in
+          // place so it never pokes outside the window.
           Rectangle {
-            anchors.fill: parent
-            radius: Style.cornerRadius
+            y: root.stripAbove
+            width: parent.width
+            height: root.barHeight
+            topLeftRadius: Style.cornerRadius
+            topRightRadius: Style.cornerRadius
             color: Color.popups.background
-            border.color: Color.popups.border
-            border.width: Style.normalBorderWidth
-            opacity: handle.shown ? 0.95 : 0
-            scale: handle.shown ? 1 : 0.97
-            transformOrigin: Item.Top
+            opacity: handle.shown ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Style.duration(handle.shown ? 180 : 120); easing.type: Easing.OutCubic } }
-            Behavior on scale { NumberAnimation { duration: Style.duration(handle.shown ? 180 : 120); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+
+            Rectangle {
+              anchors.bottom: parent.bottom
+              width: parent.width
+              height: 1
+              color: Color.popups.border
+            }
 
             Text {
               anchors.centerIn: parent
@@ -143,8 +151,8 @@ Item {
               text: strings.t("handle.title")
               color: Color.popups.text
               font.family: Style.font.family
-              font.pixelSize: Math.round(Style.font.body * 1.2)
-              font.bold: true
+              font.pixelSize: Style.font.body
+              font.weight: Font.DemiBold
             }
           }
 

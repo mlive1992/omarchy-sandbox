@@ -65,6 +65,7 @@ omarchy-sandbox/install.sh
 `omarchy-sandbox` command in `~/.local/bin`, adds "Sandbox" to the app grid, and
 enables the drag-handle plugin. Everything links back to the folder it ran from,
 so `omarchy plugin update omarchy-sandbox` (or `git pull`) updates it in place.
+Run `omarchy restart shell` afterwards to load changes to the drag handle.
 
 ## Use
 
