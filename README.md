@@ -7,6 +7,8 @@ never touched.
 
 <p align="center"><img src="assets/omarchy-sandbox.svg" width="128" alt="Omarchy Sandbox icon"></p>
 
+![A sandbox window showing a fresh Omarchy desktop, with fastfetch reporting a KVM/QEMU machine whose root is a tmpfs](assets/screenshot.png)
+
 There is no VM image to build or keep up to date. The sandbox boots **your own
 installed Omarchy**, read-only, with a RAM layer on top, so it always matches your
 system and costs no disk space.
