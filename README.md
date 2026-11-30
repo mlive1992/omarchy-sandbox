@@ -18,3 +18,7 @@ omarchy-sandbox --no-net
 - The user has passwordless `sudo` inside the guest; it is throwaway.
 
 Needs: `/dev/kvm`, `qemu-desktop`, `virtiofsd`, Omarchy 4. Boot is about 8 s.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
