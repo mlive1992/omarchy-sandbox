@@ -1,0 +1,106 @@
+#!/bin/bash
+
+# omarchy:summary=Open a disposable Omarchy desktop that is wiped when its window closes
+# omarchy:args=[--no-net]
+
+set -euo pipefail
+
+SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-sandbox
+RUN=${XDG_RUNTIME_DIR:?}/omarchy-sandbox/$$
+SHARES=(usr etc var opt)
+SHARE=$HOME/Sandbox
+MEM=${OMARCHY_SANDBOX_MEM:-3G}
+# Boot-time cache rebuilds: the host already did them and the guest throws its copy away.
+MASK=(ldconfig.service systemd-journal-catalog-update.service systemd-update-done.service systemd-hwdb-update.service)
+NET=(-nic user,model=virtio-net-pci)
+[[ ${1:-} == --no-net ]] && NET=(-nic none)
+
+die() { echo "omarchy-sandbox: $*" >&2; exit 1; }
+
+[[ -w /dev/kvm ]] || die "KVM is not available: enable virtualization in your BIOS/UEFI."
+command -v qemu-system-x86_64 >/dev/null && [[ -x /usr/lib/virtiofsd ]] ||
+  die "missing packages: omarchy-pkg-add qemu-desktop virtiofsd"
+
+# Boot an installed kernel: after an upgrade without reboot, the running one's modules are gone.
+kver=$(uname -r)
+[[ -r /usr/lib/modules/$kver/vmlinuz ]] ||
+  kver=$(ls /usr/lib/modules/*/vmlinuz | sort -V | tail -1 | cut -d/ -f5)
+kernel=/usr/lib/modules/$kver/vmlinuz
+[[ -r $kernel ]] || die "no installed kernel found in /usr/lib/modules"
+
+initrd=$CACHE/initramfs-$kver.img
+if [[ ! -s $initrd || -n $(find "$SRC/guest" "$SRC/bin/omarchy-sandbox-clipboard" -newer "$initrd") ]]; then
+  mkdir -p "$CACHE"
+  MKINITCPIO_HOOKS="$SRC/guest/initcpio/hooks:/usr/lib/initcpio/hooks" \
+    MKINITCPIO_INSTALL="$SRC/guest/initcpio/install:/usr/lib/initcpio/install" \
+    /usr/bin/mkinitcpio -c "$SRC/guest/mkinitcpio.conf" -k "$kver" -g "$initrd" >"$CACHE/mkinitcpio.log" 2>&1 ||
+    die "initramfs build failed, see $CACHE/mkinitcpio.log"
+fi
+
+mkdir -p "$RUN"
+pids=()
+cleanup() {
+  kill "${pids[@]}" 2>/dev/null || true
+  rm -rf "$RUN"
+}
+trap cleanup EXIT
+
+fsdevs=()
+# serve <tag> <host dir> <landlock rights> [virtiofsd options]
+serve() {
+  local tag=$1 dir=$2 rights=$3
+  shift 3
+  # virtiofsd's own sandbox needs root, so Landlock confines each server to its share instead.
+  setpriv --landlock-access fs \
+    --landlock-rule "path-beneath:execute,read-file,read-dir:/usr" \
+    --landlock-rule "path-beneath:read-file:/etc/ld.so.cache" \
+    --landlock-rule "path-beneath:read-file,read-dir:/proc" \
+    --landlock-rule "path-beneath:$rights:$dir" \
+    --landlock-rule "path-beneath:read-dir,read-file,write-file,truncate,make-reg,make-sock,remove-file:$RUN" \
+    /usr/lib/virtiofsd --shared-dir "$dir" --socket-path "$RUN/$tag.sock" \
+    --sandbox none --inode-file-handles=never --no-announce-submounts --log-level error "$@" &
+  pids+=($!)
+  fsdevs+=(-chardev "socket,id=fs-$tag,path=$RUN/$tag.sock" -device "vhost-user-fs-pci,chardev=fs-$tag,tag=$tag")
+}
+
+# Allowlist, not blocklist: /home, /root, /run and /tmp are never shared.
+# shortcut: cache=always never sees host changes made while a sandbox runs; fine for a throwaway session.
+for d in "${SHARES[@]}"; do
+  serve "$d" "/$d" read-file,read-dir --readonly --cache always
+done
+# ~/Sandbox is the one read-write folder, for moving files in and out.
+mkdir -p "$SHARE"
+serve share "$SHARE" read-file,read-dir,write-file,truncate,make-reg,make-dir,make-sym,remove-file,remove-dir,refer
+
+for tag in "${SHARES[@]}" share; do
+  for _ in {1..50}; do [[ -S $RUN/$tag.sock ]] && break; sleep 0.05; done
+  [[ -S $RUN/$tag.sock ]] || die "virtiofsd for $tag did not start"
+done
+
+# Clipboard: the bridge connects once QEMU has created the serial port's socket.
+(
+  for _ in {1..100}; do [[ -S $RUN/clipboard.sock ]] && break; sleep 0.1; done
+  exec "$SRC/bin/omarchy-sandbox-clipboard" "$RUN/clipboard.sock"
+) &
+pids+=($!)
+
+qemu-system-x86_64 \
+  -name omarchy-sandbox \
+  -machine q35,accel=kvm,memory-backend=mem -cpu host -smp "$(($(nproc) / 2))" -m "$MEM" \
+  -object "memory-backend-memfd,id=mem,size=$MEM,share=on" \
+  -kernel "$kernel" -initrd "$initrd" \
+  -append "console=ttyS0 quiet loglevel=3 rw sbuser=$USER $(printf 'systemd.mask=%s ' "${MASK[@]}")" \
+  "${fsdevs[@]}" \
+  -vga none -device virtio-vga-gl \
+  -display gtk,gl=on,show-menubar=off,grab-on-hover=on,zoom-to-fit=on \
+  -device virtio-tablet-pci -device virtio-keyboard-pci \
+  "${NET[@]}" \
+  -audiodev pipewire,id=snd -device virtio-sound-pci,audiodev=snd \
+  -device virtio-balloon-pci,free-page-reporting=on \
+  -device virtio-serial-pci \
+  -chardev "socket,id=clipboard,path=$RUN/clipboard.sock,server=on,wait=off" \
+  -device virtserialport,chardev=clipboard,name=org.omarchy.sandbox.clipboard \
+  -chardev "socket,id=serial,path=$RUN/serial.sock,server=on,wait=off,logfile=$CACHE/console.log" \
+  -serial chardev:serial \
+  -qmp "unix:$RUN/qmp.sock,server=on,wait=off"

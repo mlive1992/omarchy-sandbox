@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "omarchy-sandbox",
+  "name": "Omarchy Sandbox",
+  "version": "0.1.0",
+  "author": "Mohsen Kazemzadeh",
+  "description": "Hover the top edge of a sandbox window to drag it",
+  "kinds": [
+    "service"
+  ],
+  "entryPoints": {
+    "service": "Handle.qml"
+  }
+}

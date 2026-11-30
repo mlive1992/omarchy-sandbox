@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sandbox
+GenericName=Disposable desktop
+Comment=A throwaway Omarchy desktop, wiped when you close it
+Exec=@BIN@
+Icon=omarchy-sandbox
+Terminal=false
+Categories=System;Emulator;
+Keywords=omarchy;sandbox;vm;virtual machine;disposable;test;qemu;
+StartupWMClass=qemu

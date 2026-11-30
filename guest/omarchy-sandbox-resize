@@ -1,0 +1,31 @@
+#!/bin/bash
+
+# Make the guest desktop follow the sandbox window's size. QEMU offers the new
+# size as the display's preferred mode, but Hyprland caches the preferred mode it
+# saw at boot and re-applies its monitor rule on hotplug and reload. So write the
+# size into the guest's own monitor rule, then reload.
+
+modes=$(echo /sys/class/drm/card*-Virtual-1/modes)
+conf=$HOME/.config/hypr/monitors.lua
+
+current=
+apply() {
+  # The mode list updates a moment after the hotplug event, so wait for the new size.
+  for _ in {1..10}; do
+    read -r mode <"$modes"
+    [[ $mode != "$current" ]] && break
+    sleep 0.1
+  done
+  [[ $mode == "$current" ]] && return
+  current=$mode
+  sed -i "s/mode = \"[^\"]*\"/mode = \"$mode\"/" "$conf"
+  hyprctl reload >/dev/null
+}
+
+apply
+udevadm monitor --kernel --subsystem-match=drm | while read -r _ action _; do
+  [[ $action == change ]] || continue
+  # Dragging an edge sends a burst of sizes; wait until the resizing pauses.
+  while read -r -t 0.3 _; do :; done
+  apply
+done

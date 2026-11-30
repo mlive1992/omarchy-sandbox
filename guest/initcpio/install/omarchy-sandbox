@@ -1,0 +1,14 @@
+#!/bin/bash
+
+build() {
+    add_module overlay
+    local src
+    src=$(dirname "${BASH_SOURCE[0]}")/../..
+    add_file "$src/../bin/omarchy-sandbox-clipboard" /sandbox/omarchy-sandbox-clipboard 755
+    add_file "$src/omarchy-sandbox-resize" /sandbox/omarchy-sandbox-resize 755
+    add_runscript
+}
+
+help() {
+    echo "Assembles the sandbox root: host /usr /etc /var /opt read-only over virtiofs, each under a RAM overlay."
+}
