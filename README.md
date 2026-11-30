@@ -43,7 +43,6 @@ system and costs no disk space.
   sound card into your PipeWire. The guest also gets a microphone input
   (not tested yet).
 - **Networking** out of the box; `--no-net` for a cut-off sandbox.
-- **In your app grid** as "Sandbox", with its own icon.
 
 ## Install
 
@@ -80,14 +79,14 @@ OMARCHY_SANDBOX_MEM=4G omarchy-sandbox  # more RAM for the guest (default 3G)
 
 The desktop is up about 8 seconds later. Several sandboxes can run at once.
 
-| To | Do |
-|---|---|
-| Use Super shortcuts in the sandbox | Keep the pointer over its window |
-| Get your own shortcuts back | Move the pointer off the window, or press Ctrl+Alt+G |
-| Move the window | Hover its top edge, then drag the bar |
-| Toggle floating and tiled | Double-click the bar |
-| Move files in or out | Use `~/Sandbox` on either side |
-| End the sandbox | Close the window |
+| To                                 | Do                                                   |
+| ---------------------------------- | ---------------------------------------------------- |
+| Use Super shortcuts in the sandbox | Keep the pointer over its window                     |
+| Get your own shortcuts back        | Move the pointer off the window, or press Ctrl+Alt+G |
+| Move the window                    | Hover its top edge, then drag the bar                |
+| Toggle floating and tiled          | Double-click the bar                                 |
+| Move files in or out               | Use `~/Sandbox` on either side                       |
+| End the sandbox                    | Close the window                                     |
 
 ### Where installed apps go
 
