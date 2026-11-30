@@ -61,6 +61,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Each sandbox logs its boot console to its own file, so running several at once
+# doesn't overwrite logs. The newest is also console.log, and logs of sandboxes
+# that have closed are pruned at the next launch (the last one stays until then,
+# for troubleshooting).
+LOG=$CACHE/console-$$.log
+for old in "$CACHE"/console-*.log; do
+  [[ -e $old ]] || continue
+  pid=${old##*/console-}
+  kill -0 "${pid%.log}" 2>/dev/null || rm -f "$old"
+done
+ln -sfn "$LOG" "$CACHE/console.log"
+
 # --disk: the guest's writable layer goes in a sparse file on the host disk
 # instead of RAM, for installs too big for memory. It only takes the space the
 # guest writes and is deleted on close; one left by a crash goes on next launch.
@@ -136,6 +148,6 @@ qemu-system-x86_64 \
   -device virtio-serial-pci \
   -chardev "socket,id=clipboard,path=$RUN/clipboard.sock,server=on,wait=off" \
   -device virtserialport,chardev=clipboard,name=org.omarchy.sandbox.clipboard \
-  -chardev "socket,id=serial,path=$RUN/serial.sock,server=on,wait=off,logfile=$CACHE/console.log" \
+  -chardev "socket,id=serial,path=$RUN/serial.sock,server=on,wait=off,logfile=$LOG" \
   -serial chardev:serial \
   -qmp "unix:$RUN/qmp.sock,server=on,wait=off"

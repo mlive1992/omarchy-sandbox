@@ -168,6 +168,13 @@ host's processes or files beyond what is shared:
 - Each sandbox shows Omarchy's first-login notifications, since its user is new.
 - Packages updated on the host while a sandbox runs only show up in the next one.
 
+## Troubleshooting
+
+Each sandbox writes its boot console to `~/.cache/omarchy-sandbox/console-<pid>.log`;
+`console.log` there always points at the newest. Logs of closed sandboxes are
+removed the next time you launch one, so a sandbox that failed to start leaves
+its log behind until then.
+
 ## Uninstall
 
 ```bash
