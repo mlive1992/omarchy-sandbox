@@ -39,8 +39,10 @@ system and costs no disk space.
   mark as secret are never shared.
 - **Drag handle.** Hover the window's top edge and a bar appears; drag it to
   move the window, double-click it to toggle tiling.
-- **Networking** out of the box; `--no-net` for a cut-off sandbox. Sound is
-  wired up through PipeWire but not yet tested.
+- **Sound.** Apps in the sandbox play through your speakers, via a virtual
+  sound card into your PipeWire. The guest also gets a microphone input
+  (not tested yet).
+- **Networking** out of the box; `--no-net` for a cut-off sandbox.
 - **In your app grid** as "Sandbox", with its own icon.
 
 ## Install
