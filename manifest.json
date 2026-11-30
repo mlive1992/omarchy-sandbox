@@ -4,7 +4,7 @@
   "name": "Omarchy Sandbox",
   "version": "0.1.0",
   "author": "Mohsen Kazemzadeh",
-  "description": "Hover the top edge of a sandbox window to drag it",
+  "description": "Windows Sandbox for Omarchy: disposable Omarchy desktops in a window. This plugin adds the drag handle on sandbox windows; run install.sh for the app.",
   "kinds": [
     "service"
   ],
