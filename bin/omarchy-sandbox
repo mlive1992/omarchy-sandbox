@@ -61,6 +61,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Host folders and files only root can read (sudoers.d, NetworkManager's state,
+# /etc/libaudit.conf, ...) are unreadable in the guest too, even to its root,
+# since the file servers run as you; anything writing there, or copying from
+# /usr/share/factory, failed. List them for this launch, in an extra initramfs
+# part, so the guest gives each an empty one of its own. Unreadable files
+# elsewhere in /usr are left alone: pacman replaces files rather than edit them.
+mkdir -p "$RUN/extra/sandbox"
+{
+  find /etc /var /opt -type d ! -readable -prune -print
+  find /etc /usr/share/factory -type f ! -readable -print
+} 2>/dev/null >"$RUN/extra/sandbox/unreadable" || true
+(cd "$RUN/extra" && bsdtar --format newc -cf - sandbox) | cat "$initrd" - >"$RUN/initrd"
+
 # Each sandbox logs its boot console to its own file, so running several at once
 # doesn't overwrite logs. The newest is also console.log, and logs of sandboxes
 # that have closed are pruned at the next launch (the last one stays until then,
@@ -136,7 +149,7 @@ qemu-system-x86_64 \
   -name omarchy-sandbox \
   -machine q35,accel=kvm,memory-backend=mem -cpu host -smp "$(($(nproc) / 2))" -m "$MEM" \
   -object "memory-backend-memfd,id=mem,size=$MEM,share=on" \
-  -kernel "$kernel" -initrd "$initrd" \
+  -kernel "$kernel" -initrd "$RUN/initrd" \
   -append "console=ttyS0 quiet loglevel=3 rw sbuser=$USER ${disk:+sbdisk=1} $(printf 'systemd.mask=%s ' "${MASK[@]}")" \
   "${fsdevs[@]}" "${DISK[@]}" \
   -vga none -device virtio-vga-gl \

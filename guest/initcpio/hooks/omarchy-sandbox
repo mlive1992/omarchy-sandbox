@@ -4,6 +4,23 @@ run_hook() {
     mount_handler=sandbox_mount
 }
 
+# upper_dirs <etc/a/b>: create the overlay's upper folders along a path, each with
+# the host folder's owner and mode, since a merged folder takes its upper's.
+upper_dirs() {
+    rest=$1
+    at=
+    while [ -n "$rest" ]; do
+        part=${rest%%/*}
+        if [ "$part" = "$rest" ]; then rest=; else rest=${rest#*/}; fi
+        at=${at:+$at/}$part
+        [ -d "/sb/up/$at" ] && continue
+        mkdir "/sb/up/$at"
+        set -- $(stat -c '%u:%g %a' "/sb/lower/$at")
+        chown "$1" "/sb/up/$at"
+        chmod "$2" "/sb/up/$at"
+    done
+}
+
 # The guest root is a skeleton on a throwaway writable layer: RAM, or with
 # --disk an ext4 disk the host formatted. Host /usr /etc /var /opt arrive
 # read-only over virtiofs, each overlaid by that layer, so every write dies
@@ -11,6 +28,7 @@ run_hook() {
 sandbox_mount() {
     root=$1
     user=${sbuser:-user}
+    [ -f /sandbox/unreadable ] || : >/sandbox/unreadable
 
     mkdir -p /sb
     if [ -n "$sbdisk" ]; then
@@ -27,6 +45,23 @@ sandbox_mount() {
     for d in usr etc var opt; do
         mkdir -p "/sb/lower/$d" "/sb/up/$d" "/sb/wk/$d" "$root/$d"
         mount -t virtiofs -o ro "$d" "/sb/lower/$d" || { err "virtiofs share '$d' missing"; launch_interactive_shell; }
+        # Host folders and files only root can read, listed by the launcher, get
+        # empty ones of the guest's own, with the host's owner and mode. Folders
+        # are made "opaque" so overlay never looks below them.
+        while read -r path; do
+            case $path in "/$d/"*) ;; *) continue ;; esac
+            rel=${path#/}
+            if [ -d "/sb/lower/$rel" ]; then
+                upper_dirs "$rel"
+                setfattr -n trusted.overlay.opaque -v y "/sb/up/$rel"
+            else
+                upper_dirs "${rel%/*}"
+                set -- $(stat -c '%u:%g %a' "/sb/lower/$rel")
+                : >"/sb/up/$rel"
+                chown "$1" "/sb/up/$rel"
+                chmod "$2" "/sb/up/$rel"
+            fi
+        done </sandbox/unreadable
         mount -t overlay overlay -o "lowerdir=/sb/lower/$d,upperdir=/sb/up/$d,workdir=/sb/wk/$d" "$root/$d"
     done
 
@@ -61,6 +96,16 @@ sandbox_mount() {
     done
     mkdir -p "$e/systemd/journald.conf.d"
     printf '[Journal]\nStorage=volatile\n' >"$e/systemd/journald.conf.d/omarchy-sandbox.conf"
+
+    # The guest never boots from its own /boot (the launcher hands QEMU the
+    # kernel), so pacman hooks for the bootloader, boot images and DKMS drivers
+    # only fail here and abort kernel upgrades, e.g. when switching channels.
+    mkdir -p "$e/pacman.d/hooks"
+    for h in "$root"/usr/share/libalpm/hooks/* "$e"/pacman.d/hooks/*; do
+        case ${h##*/} in
+        *limine* | *mkinitcpio* | *dkms*) ln -sfn /dev/null "$e/pacman.d/hooks/${h##*/}" ;;
+        esac
+    done
 
     # Fresh home from /etc/skel, as Omarchy provisions a new user; the host home
     # is never shared. Neovim's 79 MB of plugins get an overlay instead of a copy.

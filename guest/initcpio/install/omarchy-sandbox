@@ -2,6 +2,7 @@
 
 build() {
     add_module overlay
+    add_binary setfattr
     local src
     src=$(dirname "${BASH_SOURCE[0]}")/../..
     add_file "$src/../bin/omarchy-sandbox-clipboard" /sandbox/omarchy-sandbox-clipboard 755
