@@ -3,21 +3,51 @@
 # omarchy-sandbox: pacman with the bootloader, boot-image and DKMS hooks off.
 # The guest never boots from its own /boot (the launcher hands QEMU the
 # kernel), so those hooks only fail here, and their errors abort Omarchy's
-# updates and channel switches. They're picked by what they run rather than
-# their names, since channel upgrades add and rename them. Omarchy runs
-# `pacman` by name and the guest's sudo looks in /usr/local/bin first.
-# shortcut: a boot hook that a transaction itself installs still runs that once,
-# so the first channel switch can still report its error; rerun the update.
+# updates and channel switches. Omarchy runs `pacman` by name and the guest's
+# sudo looks in /usr/local/bin first.
 
 masks=/etc/omarchy-sandbox/pacman-hooks
+cache=/var/cache/omarchy-sandbox/pkg
 
+# Hooks are picked by what they run, since channel upgrades add and rename them.
+# The known names are disabled ahead of time too: a hook that the transaction
+# itself installs is read after it's installed, too late to check its contents.
+known=(10-limine-snapper-lock 60-limine-mkinitcpio-remove-pre 60-mkinitcpio-remove
+  70-dkms-install 70-dkms-upgrade 71-dkms-remove 80-limine-efi-deploy
+  90-limine-mkinitcpio-remove-post 90-mkinitcpio-install 91-omarchy-initcpio-rebuild
+  99-omarchy-limine)
+
+args=()
 if [[ $EUID == 0 ]]; then
   mkdir -p "$masks"
+  for name in "${known[@]}"; do ln -sfn /dev/null "$masks/$name.hook"; done
   for hook in /usr/share/libalpm/hooks/*.hook /etc/pacman.d/hooks/*.hook; do
     [[ -f $hook ]] && grep -qiE 'limine|mkinitcpio|initcpio|dkms|/boot' "$hook" &&
       ln -sfn /dev/null "$masks/${hook##*/}"
   done
 fi
+# Only root runs hooks, and the folder may not exist yet for other users.
+[[ -d $masks ]] && args+=(--hookdir /etc/pacman.d/hooks --hookdir "$masks")
+
+# --channel sandboxes download into a cache kept on the host (pacman uses the
+# first writable cache folder and still finds packages in the host's own cache).
+# Packages are signature-checked on install wherever they come from.
+# pacman normally downloads as its unprivileged "alpm" user and hands it the
+# download folder, but the host-side file server runs as you and can't change
+# owners, so that handover failed. In this throwaway VM the guest's root
+# downloads instead: pacman gets its config without the DownloadUser line.
+if mountpoint -q "$cache"; then
+  args+=(--cachedir "$cache" --cachedir /var/cache/pacman/pkg)
+  if [[ $EUID == 0 ]]; then
+    grep -v '^[[:space:]]*DownloadUser' /etc/pacman.conf >/run/omarchy-sandbox-pacman.conf
+    args+=(--config /run/omarchy-sandbox-pacman.conf)
+  fi
+fi
 
 # Later hook folders win, so the disabled copies override the real hooks.
-exec /usr/bin/pacman --hookdir /etc/pacman.d/hooks --hookdir "$masks" "$@"
+[[ $EUID == 0 ]] || exec /usr/bin/pacman "${args[@]}" "$@"
+/usr/bin/pacman "${args[@]}" "$@"
+status=$?
+# A kernel may have changed; see guest/kernel-link.
+/usr/local/bin/omarchy-sandbox-kernel-link
+exit "$status"

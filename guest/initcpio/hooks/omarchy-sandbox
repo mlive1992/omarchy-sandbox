@@ -24,10 +24,14 @@ upper_dirs() {
 # The guest root is a skeleton on a throwaway writable layer: RAM, or with
 # --disk an ext4 disk the host formatted. Host /usr /etc /var /opt arrive
 # read-only over virtiofs, each overlaid by that layer, so every write dies
-# with the VM.
+# with the VM. A disk sandbox that reboots (Omarchy asks to, after a channel
+# switch) comes back with its changes: only the mounts are redone.
 sandbox_mount() {
     root=$1
     user=${sbuser:-user}
+    # --channel's name, accepted only if it's a real channel: it ends up in a
+    # command line the guest runs.
+    case $sbchannel in stable | rc | edge | dev) ;; *) sbchannel= ;; esac
     [ -f /sandbox/unreadable ] || : >/sandbox/unreadable
 
     mkdir -p /sb
@@ -54,7 +58,7 @@ sandbox_mount() {
             if [ -d "/sb/lower/$rel" ]; then
                 upper_dirs "$rel"
                 setfattr -n trusted.overlay.opaque -v y "/sb/up/$rel"
-            else
+            elif [ ! -e "/sb/up/$rel" ]; then
                 upper_dirs "${rel%/*}"
                 set -- $(stat -c '%u:%g %a' "/sb/lower/$rel")
                 : >"/sb/up/$rel"
@@ -65,6 +69,18 @@ sandbox_mount() {
         mount -t overlay overlay -o "lowerdir=/sb/lower/$d,upperdir=/sb/up/$d,workdir=/sb/wk/$d" "$root/$d"
     done
 
+    e=$root/etc
+    ids=$(awk -F: -v u="$user" '$1 == u { print $3 ":" $4 }' "$e/passwd")
+    home=$root/home/$user
+    nvim=.local/share/nvim
+
+    [ -e /sb/root/.omarchy-sandbox ] || first_boot
+    every_boot
+}
+
+# Setting up a fresh guest: the root skeleton, the guest's own versions of
+# host files, which services start, a fresh home, and the session helpers.
+first_boot() {
     cd "$root" || return
     mkdir -p home root proc sys dev run tmp mnt srv boot
     chmod 0700 root
@@ -76,7 +92,6 @@ sandbox_mount() {
 
     # Host secrets stay unreadable (virtiofsd runs as the host user), so replace
     # the files the guest needs instead of copying them up.
-    e=$root/etc
     rm -f "$e/fstab" "$e/crypttab" "$e/machine-id" "$e/hostname" "$e/shadow" "$e/gshadow" "$e/sudoers" \
         "$e/.pwd.lock" "$root/var/lib/systemd/random-seed"
     : >"$e/machine-id"
@@ -84,8 +99,9 @@ sandbox_mount() {
     awk -F: -v u="$user" '{ print $1 ":" ($1 == u ? "" : "!*") ":20000::::::" }' "$e/passwd" >"$e/shadow"
     awk -F: '{ print $1 ":!*::" $4 }' "$e/group" >"$e/gshadow"
     chmod 0600 "$e/shadow" "$e/gshadow"
-    # sudo looks in /usr/local/bin first, for the pacman wrapper; sudoers.d is
-    # the guest's own empty folder, so the dev channel can add its path there.
+    # sudo looks in /usr/local/bin first, for the pacman wrapper and boot-tool
+    # stand-ins; sudoers.d is the guest's own empty folder, so the dev channel
+    # can add its path there.
     printf '%s\n' 'Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/bin"' \
         'root ALL=(ALL:ALL) ALL' "$user ALL=(ALL:ALL) NOPASSWD: ALL" '@includedir /etc/sudoers.d' >"$e/sudoers"
     chmod 0440 "$e/sudoers"
@@ -99,48 +115,82 @@ sandbox_mount() {
     done
     mkdir -p "$e/systemd/journald.conf.d"
     printf '[Journal]\nStorage=volatile\n' >"$e/systemd/journald.conf.d/omarchy-sandbox.conf"
+    # The guest's root isn't btrfs, so it has no snapshots: drop the host's
+    # Snapper config, as on an Omarchy install without btrfs.
+    rm -f "$e"/snapper/configs/* "$e/conf.d/snapper"
+    echo 'SNAPPER_CONFIGS=""' >"$e/conf.d/snapper"
 
-    # pacman with the bootloader, boot-image and DKMS hooks off; see guest/pacman.
+    # pacman with the bootloader, boot-image and DKMS hooks off, and stand-ins for
+    # the boot tools themselves; see guest/pacman and guest/boot-tool.
     mkdir -p "$root/usr/local/bin"
     cp /sandbox/pacman "$root/usr/local/bin/pacman"
+    cp /sandbox/boot-tool "$root/usr/local/bin/omarchy-sandbox-boot-tool"
+    for t in mkinitcpio limine-mkinitcpio limine-mkinitcpio-install limine-update limine-entry-tool \
+        limine-install limine-snapper-sync limine-snapper-restore efibootmgr bootctl ukify kernel-install; do
+        ln -sfn omarchy-sandbox-boot-tool "$root/usr/local/bin/$t"
+    done
+    # Omarchy's "kernel updated, reboot" check, pointed at the running kernel; see
+    # guest/kernel-link. Set for the desktop session and for login shells.
+    cp /sandbox/kernel-link "$root/usr/local/bin/omarchy-sandbox-kernel-link"
+    mkdir -p "$e/environment.d" "$e/profile.d" "$e/systemd/system/multi-user.target.wants"
+    echo 'OMARCHY_KERNEL_MODULES_PATH=/run/omarchy-sandbox/kernel-modules' >"$e/environment.d/omarchy-sandbox.conf"
+    echo 'export OMARCHY_KERNEL_MODULES_PATH=/run/omarchy-sandbox/kernel-modules' >"$e/profile.d/omarchy-sandbox.sh"
+    printf '%s\n' '[Unit]' "Description=Point Omarchy's kernel check at the running kernel" \
+        '[Service]' 'Type=oneshot' 'ExecStart=/usr/local/bin/omarchy-sandbox-kernel-link' \
+        '[Install]' 'WantedBy=multi-user.target' >"$e/systemd/system/omarchy-sandbox-kernel-link.service"
+    ln -sf ../omarchy-sandbox-kernel-link.service "$e/systemd/system/multi-user.target.wants/"
 
     # Fresh home from /etc/skel, as Omarchy provisions a new user; the host home
     # is never shared. Neovim's 79 MB of plugins get an overlay instead of a copy.
-    ids=$(awk -F: -v u="$user" '$1 == u { print $3 ":" $4 }' "$e/passwd")
-    home=$root/home/$user
-    nvim=.local/share/nvim
     mkdir -p "$home"
     tar -C "$e/skel" --exclude "./$nvim" -cf - . | tar -C "$home" -xpf -
     chown -R "$ids" "$home"
     chmod 0700 "$home"
-    if [ -d "/sb/lower/etc/skel/$nvim" ]; then
-        mkdir -p "$home/$nvim" /sb/up/nvim /sb/wk/nvim
-        chown "$ids" /sb/up/nvim
-        mount -t overlay overlay -o "lowerdir=/sb/lower/etc/skel/$nvim,upperdir=/sb/up/nvim,workdir=/sb/wk/nvim" "$home/$nvim"
-        chown "$ids" "$home/$nvim"/*
-    fi
-
-    # ~/Sandbox is the host's ~/Sandbox, read-write.
-    mkdir -p "$home/Sandbox"
-    chown "$ids" "$home/Sandbox"
-    mount -t virtiofs share "$home/Sandbox" || rmdir "$home/Sandbox"
+    mkdir -p "$home/Sandbox" /sb/up/nvim /sb/wk/nvim
+    chown "$ids" "$home/Sandbox" /sb/up/nvim
+    [ -d "/sb/lower/etc/skel/$nvim" ] && mkdir -p "$home/$nvim"
 
     # Desktop-session helpers: the clipboard bridge to the host, and following the window's size.
-    mkdir -p "$root/usr/local/bin" "$e/udev/rules.d" "$e/systemd/user/graphical-session.target.wants"
+    mkdir -p "$e/udev/rules.d" "$e/systemd/user/graphical-session.target.wants"
     echo "SUBSYSTEM==\"virtio-ports\", ATTR{name}==\"org.omarchy.sandbox.clipboard\", OWNER=\"$user\"" \
         >"$e/udev/rules.d/90-omarchy-sandbox.rules"
     session_service omarchy-sandbox-clipboard "Share the clipboard with the host" \
         /dev/virtio-ports/org.omarchy.sandbox.clipboard
     session_service omarchy-sandbox-resize "Follow the sandbox window's size"
+    # --channel: switch to it at the first login, once.
+    # --full switches the whole system; otherwise only Omarchy, Hyprland and Quickshell.
+    [ "$sbfull" = 1 ] && sbmode=full || sbmode=core
+    [ -n "$sbchannel" ] && session_service omarchy-sandbox-channel "Switch to the $sbchannel channel" "$sbchannel $sbmode" oneshot
+
+    : >/sb/root/.omarchy-sandbox
 }
 
-# session_service <helper in /sandbox> <description> [args]: run it with the desktop session.
+# Mounts that every boot needs, first or after a reboot.
+every_boot() {
+    if [ -d "$home/$nvim" ]; then
+        mount -t overlay overlay -o "lowerdir=/sb/lower/etc/skel/$nvim,upperdir=/sb/up/nvim,workdir=/sb/wk/nvim" "$home/$nvim"
+        chown "$ids" "$home/$nvim"/*
+    fi
+    # ~/Sandbox is the host's ~/Sandbox, read-write.
+    mount -t virtiofs share "$home/Sandbox" || rmdir "$home/Sandbox"
+    # --channel: pacman's downloads go to a package cache kept on the host, so a
+    # second sandbox on the same channel doesn't download gigabytes again.
+    if [ -n "$sbchannel" ]; then
+        mkdir -p "$root/var/cache/omarchy-sandbox/pkg"
+        mount -t virtiofs pkgcache "$root/var/cache/omarchy-sandbox/pkg"
+    fi
+}
+
+# session_service <helper in /sandbox> <description> [args] [oneshot]: run it with the desktop session.
 session_service() {
     cp "/sandbox/$1" "$root/usr/local/bin/$1"
+    # A oneshot stays "active" after it exits, so systemd leaves what it started running.
+    if [ "$4" = oneshot ]; then restart='Type=oneshot
+RemainAfterExit=yes'; else restart='Restart=always
+RestartSec=1'; fi
     printf '%s\n' '[Unit]' "Description=$2" \
         'PartOf=graphical-session.target' 'After=graphical-session.target' \
-        '[Service]' "ExecStart=/usr/local/bin/$1 $3" \
-        'Restart=always' 'RestartSec=1' \
+        '[Service]' "ExecStart=/usr/local/bin/$1 $3" "$restart" \
         '[Install]' 'WantedBy=graphical-session.target' >"$e/systemd/user/$1.service"
     ln -sf "../$1.service" "$e/systemd/user/graphical-session.target.wants/$1.service"
 }

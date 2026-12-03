@@ -1,0 +1,12 @@
+#!/bin/bash
+
+# omarchy-sandbox: stand-in for a boot tool (mkinitcpio, limine-*, efibootmgr,
+# bootctl, ukify, kernel-install), installed in /usr/local/bin under each name.
+# The sandbox never boots from its own /boot (the launcher hands QEMU the
+# kernel), so building boot images or changing boot entries has nothing to act
+# on and only failed, which made Omarchy's updates and migrations report errors.
+# Omarchy runs these by name, and /usr/local/bin comes first in the guest's PATH
+# and sudo path.
+
+echo "omarchy-sandbox: skipped ${0##*/} (the sandbox has no /boot to update)" >&2
+exit 0

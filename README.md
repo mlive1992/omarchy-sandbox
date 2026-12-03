@@ -43,6 +43,10 @@ system and costs no disk space.
   sound card into your PipeWire. The guest also gets a microphone input
   (not tested yet).
 - **Networking** out of the box; `--no-net` for a cut-off sandbox.
+- **Other Omarchy channels.** `--channel edge` (or `rc`, `dev`) gives you a
+  sandbox switched to that channel's Omarchy, Hyprland and Quickshell (about
+  460 MB, a few minutes), to test against it without touching your system;
+  `--full` switches everything. See [Testing on other Omarchy channels](#testing-on-other-omarchy-channels).
 
 ## Install
 
@@ -74,6 +78,7 @@ Open **Sandbox** from the app grid (Super+Alt+Space), or:
 omarchy-sandbox                         # open a sandbox
 omarchy-sandbox --no-net                # no network at all
 omarchy-sandbox --disk 20G              # room for big installs, on disk instead of RAM
+omarchy-sandbox --channel edge          # a sandbox switched to another Omarchy channel
 OMARCHY_SANDBOX_MEM=4G omarchy-sandbox  # more RAM for the guest (default 3G)
 ```
 
@@ -113,32 +118,68 @@ of RAM. Sizes are in `G` or `T`.
 - **The trade-off:** writes go to your SSD, so they're slower than RAM, and the
   data is on disk while the sandbox runs.
 
-### Trying another Omarchy channel
+## Testing on other Omarchy channels
 
-You can test a plugin or app on RC, Edge or Dev without switching your system:
+Try a plugin, app or config on RC, Edge or Dev without switching your own system:
 
 ```bash
-omarchy-sandbox --disk 50G
+omarchy-sandbox --channel edge          # core switch: Omarchy, Hyprland, Quickshell
+omarchy-sandbox --channel edge --full   # the whole system, like `omarchy channel set`
 ```
 
-Then, inside the sandbox, run `omarchy channel set rc` (or `edge`, `dev`). Your
-host stays on its own channel. A switch upgrades hundreds of packages, so give it
-room: going from Stable to Dev wrote about 21 GB, and Omarchy wants 10 GB free
-on top of that. The disk file only takes what's written, and it's deleted on close.
+1. The sandbox boots as usual, with a disk layer for the upgrade: 20 GB, or
+   50 GB with `--full` (sparse, so only what's written takes space; add
+   `--disk 80G` for more).
+2. At the first login, Omarchy's own update terminal opens and switches the
+   sandbox. Dev asks you to confirm, like on a real machine.
+3. When it's done, Omarchy offers to reboot: say yes. The sandbox restarts on the
+   channel's Hyprland and Omarchy shell, keeping everything the switch changed.
+4. The drag bar reads **Sandbox · edge · host kernel**.
 
-What to expect:
+Your own system stays on its channel, and closing the window deletes everything,
+as always. You can also switch by hand: `omarchy-sandbox --disk 50G`, then
+`omarchy channel set <channel>` inside.
 
-- **The sandbox keeps running your host's kernel.** The channel's kernel package
-  gets installed but isn't booted, so use it for userland testing (shell
-  plugins, Hyprland, configs, apps), not for kernel behavior.
-- **Bootloader steps are skipped.** The sandbox has no real `/boot`, so pacman's
-  Limine, boot-image and DKMS hooks are turned off inside it. A hook that the
-  switch itself installs still runs once and reports an error; run
-  `omarchy update` afterwards and the update finishes.
-- **A few migrations still report errors**: ones that rebuild the boot image or
-  manage btrfs snapshots. The channel switch itself completes.
-- **Dev's source checkout lives in the sandbox's home**, so each sandbox clones
-  it again.
+### Core or full
+
+Each channel pins its own snapshot of Arch Linux's packages, so a real channel
+switch moves your whole system to a newer snapshot. Most of that has nothing to
+do with Omarchy, so by default the sandbox only switches what Omarchy is made of.
+
+|                       | Core (default)                                                                          | `--full`                                                                     |
+| --------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| What it switches      | The channel's Omarchy, Hyprland and Quickshell, and everything they depend on (Qt, Mesa, ...) | Every package, onto the channel's Arch snapshot, as `omarchy channel set` does |
+| Stable to Edge        | 151 packages, about 460 MB to download, 1.8 GB written                                  | 486 packages, 5.2 GB to download, 16 GB written                              |
+| Time                  | under 3 minutes with the packages cached                                                | about 15 minutes the first time                                              |
+| Good for              | Omarchy itself, shell plugins, Hyprland, configs, themes                                | everything else; closest to a real machine                                   |
+
+Core is a partial upgrade: every other package stays at your system's version.
+That's fine for what it's meant for, but if something breaks, the mix could be
+the cause, and `--full` rules that out.
+
+### The shared package cache
+
+Channel sandboxes keep their downloads in a package cache on your host,
+`~/.cache/omarchy-sandbox/pkg`, so a second sandbox on the same channel only
+fetches what changed. Packages unused for 30 days are removed at launch, and you
+can delete the folder anytime to reclaim the space. A sandbox can write there,
+but pacman checks every package's signature before installing it.
+
+### How it differs from a real switch
+
+- **Your host's kernel.** The sandbox always boots your kernel; with `--full`
+  the channel's kernel package is installed but not booted. Test userland there
+  (shell plugins, Hyprland, apps, configs, scripts), not kernel or driver
+  behavior. Omarchy's "Linux kernel has been updated" reboot prompt is answered
+  for the sandbox, since no reboot could reach the new kernel; its other prompts
+  (Hyprland updated, services to restart, reboot required) still appear.
+- **No bootloader or snapshots.** The sandbox has no real `/boot` and its root
+  isn't btrfs. pacman's Limine, boot-image and DKMS hooks are off; boot tools
+  (`mkinitcpio`, `limine-*`, `efibootmgr`, `bootctl`, `ukify`, `kernel-install`)
+  are stand-ins that print "skipped"; and Snapper is off, as on an Omarchy
+  install without btrfs.
+- **Dev's source checkout** is cloned into the sandbox's home each time (about
+  40 MB), and goes with it.
 
 ## How it works
 

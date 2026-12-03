@@ -1,9 +1,17 @@
 .pragma library
 
-// QEMU titles a sandbox window "QEMU (omarchy-sandbox)" and appends a grab hint
-// while it holds the keyboard.
+// QEMU titles a sandbox window "QEMU (omarchy-sandbox)", or with --channel
+// "QEMU (omarchy-sandbox-edge)", and appends a grab hint while it holds the keyboard.
+var TITLE = /^QEMU \(omarchy-sandbox(?:-(stable|rc|edge|dev))?\)/
+
 function isSandbox(title) {
-  return /^QEMU \(omarchy-sandbox\)/.test(title || "")
+  return TITLE.test(title || "")
+}
+
+// The channel a --channel sandbox was opened for, or "" for a plain one.
+function channelOf(title) {
+  var m = TITLE.exec(title || "")
+  return m && m[1] ? m[1] : ""
 }
 
 // The sandbox windows to give a handle on one monitor, in that monitor's
@@ -18,6 +26,7 @@ function visibleOn(clients, monitor) {
     if (c.fullscreen || c.hidden || c.mapped === false || !c.at || !c.size) continue
     out.push({
       address: c.address,
+      channel: channelOf(c.title),
       floating: !!c.floating,
       x: c.at[0] - monitor.x,
       y: c.at[1] - monitor.y,

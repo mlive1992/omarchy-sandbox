@@ -148,7 +148,11 @@ Item {
             Text {
               anchors.centerIn: parent
               textFormat: Text.PlainText
-              text: strings.t("handle.title")
+              // A --channel sandbox runs that channel's software on the host's
+              // kernel, so the bar says both.
+              text: handle.modelData.channel
+                ? strings.t("handle.channel").arg(handle.modelData.channel)
+                : strings.t("handle.title")
               color: Color.popups.text
               font.family: Style.font.family
               font.pixelSize: Style.font.body

@@ -1,0 +1,21 @@
+#!/bin/bash
+
+# omarchy-sandbox: the sandbox always runs the host's kernel (the launcher hands
+# it to QEMU). After a kernel upgrade inside it, e.g. switching channels,
+# Omarchy's update would ask to reboot into the new kernel after every update,
+# and no reboot could ever get there. Omarchy's check looks for the running
+# kernel's modules.builtin under $OMARCHY_KERNEL_MODULES_PATH and asks pacman who
+# owns it, so the guest points that variable here, where the running kernel's
+# name leads to the newest kernel a package owns. Its other reboot and restart
+# checks are untouched. Run at boot and after every pacman run, as root.
+
+dir=/run/omarchy-sandbox/kernel-modules
+mkdir -p "$dir"
+
+for builtin in $(ls -d /usr/lib/modules/*/modules.builtin 2>/dev/null | sort -rV); do
+  # The real pacman: plain `pacman` is the guest's wrapper, which runs this script.
+  if /usr/bin/pacman -Qqo -- "$builtin" &>/dev/null; then
+    ln -sfn "${builtin%/modules.builtin}" "$dir/$(uname -r)"
+    exit 0
+  fi
+done

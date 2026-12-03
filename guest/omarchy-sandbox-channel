@@ -1,0 +1,89 @@
+#!/bin/bash
+
+# omarchy-sandbox --channel: at the sandbox's first login, switch it to the
+# requested Omarchy channel in Omarchy's own update terminal, so you can follow
+# along. Omarchy offers to reboot when it's done; the sandbox keeps its changes
+# across that reboot, and this doesn't run again.
+#
+#   omarchy-sandbox-channel <channel> [full]
+#
+# core (the default) installs the channel's Omarchy, Hyprland and Quickshell
+# with their whole dependency tree, and keeps every other package at the host's
+# version: stable to edge was about 460 MB instead of 486 packages / 5.2 GB, since
+# a full switch also moves the whole system to the channel's Arch snapshot. That's
+# a partial upgrade, fine for testing Omarchy, shell plugins, configs and Hyprland.
+# full runs Omarchy's own `omarchy channel set`, exactly as on a real machine.
+
+channel=$1
+mode=${2:-core}
+
+core_switch() {
+  local repo pkgs need
+  case $channel in
+  stable | rc) repo=$channel pkgs=(omarchy omarchy-settings) ;;
+  edge | dev) repo=edge pkgs=(omarchy-dev omarchy-settings-dev) ;;
+  esac
+
+  echo "Switching this sandbox to the $channel channel: Omarchy, Hyprland and Quickshell."
+  echo "Other packages keep your system's versions (omarchy-sandbox --channel $channel --full for all)."
+  echo
+
+  if [[ $channel == dev ]]; then
+    [[ -d ~/omarchy/.git ]] || git clone --filter=blob:none https://github.com/omacom/omarchy.git ~/omarchy || return
+    omarchy-dev-link ~/omarchy --no-reboot || return
+    export OMARCHY_PATH=$HOME/omarchy PATH=$HOME/omarchy/bin:$PATH
+  fi
+
+  omarchy-update-keyring || return
+  # The channel's repositories, rendered by Omarchy itself (with any regional
+  # mirrors). Not omarchy-refresh-pacman: that also runs a full -Syyuu, which
+  # moved every package to the channel's Arch snapshot.
+  local rendered
+  rendered=$(mktemp -d)
+  "$OMARCHY_PATH/bin/omarchy-apply-pacman" --render "$repo" "$rendered" || return
+  sudo cp -f "$rendered/pacman.conf" /etc/pacman.conf || return
+  sudo cp -f "$rendered/mirrorlist" /etc/pacman.d/mirrorlist || return
+  rm -rf "$rendered"
+  sudo pacman -Syy || return
+
+  # The channel's Hyprland and Quickshell are built against its newer libraries
+  # (Qt, Mesa, ...). Qt keeps its library version across minor releases, so
+  # pacman can't see the mismatch: edge's Quickshell crashed on stable's Qt and
+  # left a black screen. So their whole dependency tree comes along (stable to
+  # edge: 67 more packages, 162 MB).
+  local core=(hyprland quickshell omarchy-hyprland-titlebars) tree
+  tree=$(for p in "${core[@]}"; do pactree -s -u -l "$p"; done 2>/dev/null | sed 's/[<>=].*//' | sort -u)
+  local set=("${pkgs[@]}" "${core[@]}" $(comm -12 <(echo "$tree") <(pacman -Qqu | sort)))
+  # Upgrading those libraries breaks other packages built against the old ones,
+  # so add whatever pacman says needs them until the set resolves.
+  for _ in {1..10}; do
+    need=$(sudo pacman -S --print --noconfirm --ask 4 "${set[@]}" 2>&1 | grep -oE 'required by [^ ]+' | awk '{print $3}' | sort -u)
+    [[ -z $need ]] && break
+    set+=($need)
+  done
+  # --ask 4 accepts the omarchy <-> omarchy-dev swap, as omarchy channel set does.
+  sudo pacman -S --needed --noconfirm --ask 4 "${set[@]}" || return
+
+  omarchy-migrate || return
+  omarchy-update-restart
+}
+
+if [[ ${1:-} == --run-core ]]; then
+  channel=$2
+  core_switch
+  exit
+fi
+
+marker=$HOME/.local/state/omarchy-sandbox/channel-switched
+[[ -e $marker ]] && exit 0
+[[ $channel =~ ^(stable|rc|edge|dev)$ ]] || exit 1
+mkdir -p "${marker%/*}"
+touch "$marker"
+
+# The session starts before Hyprland takes windows; wait until it answers.
+for _ in {1..60}; do hyprctl monitors &>/dev/null && break; sleep 0.5; done
+
+if [[ $mode == full ]]; then
+  exec omarchy-launch-floating-terminal-with-presentation "omarchy channel set $channel"
+fi
+exec omarchy-launch-floating-terminal-with-presentation "$0 --run-core $channel"

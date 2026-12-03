@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Open a disposable Omarchy desktop that is wiped when its window closes
-# omarchy:args=[--no-net] [--disk SIZE]
+# omarchy:args=[--no-net] [--disk SIZE] [--channel stable|rc|edge|dev [--full]]
 
 set -euo pipefail
 
@@ -15,6 +15,9 @@ MEM=${OMARCHY_SANDBOX_MEM:-3G}
 MASK=(ldconfig.service systemd-journal-catalog-update.service systemd-update-done.service systemd-hwdb-update.service)
 NET=(-nic user,model=virtio-net-pci)
 DISK_SIZE=
+CHANNEL=
+FULL=
+PKG=$CACHE/pkg
 
 die() { echo "omarchy-sandbox: $*" >&2; exit 1; }
 
@@ -26,10 +29,27 @@ while (($#)); do
     [[ $DISK_SIZE =~ ^[1-9][0-9]*[GT]$ ]] || die "--disk needs a size like 20G"
     shift
     ;;
-  *) die "unknown option: $1 (use --no-net or --disk SIZE)" ;;
+  --channel)
+    CHANNEL=${2:-}
+    [[ $CHANNEL =~ ^(stable|rc|edge|dev)$ ]] || die "--channel needs stable, rc, edge or dev"
+    shift
+    ;;
+  --full) FULL=1 ;;
+  *) die "unknown option: $1 (use --no-net, --disk SIZE, --channel NAME or --full)" ;;
   esac
   shift
 done
+
+# --channel switches the sandbox to that Omarchy channel at its first login: by
+# default only Omarchy, Hyprland and Quickshell (a few hundred MB), with --full
+# the whole system, as `omarchy channel set` does (stable to edge: 486 packages,
+# 5.2 GB, and Omarchy wants 10 GB free on top). It gets a disk layer (sparse: only
+# what's written takes space), which also keeps the switch across its reboot.
+[[ -z $FULL || -n $CHANNEL ]] || die "--full goes with --channel"
+if [[ -n $CHANNEL ]]; then
+  if [[ -n $FULL ]]; then DISK_SIZE=${DISK_SIZE:-50G}; else DISK_SIZE=${DISK_SIZE:-20G}; fi
+  [[ ${NET[1]} != none ]] || die "--channel needs the network to download the channel's packages"
+fi
 
 [[ -w /dev/kvm ]] || die "KVM is not available: enable virtualization in your BIOS/UEFI."
 command -v qemu-system-x86_64 >/dev/null && [[ -x /usr/lib/virtiofsd ]] ||
@@ -62,7 +82,7 @@ cleanup() {
 trap cleanup EXIT
 
 # Host folders and files only root can read (sudoers.d, NetworkManager's state,
-# /etc/libaudit.conf, ...) are unreadable in the guest too, even to its root,
+# /etc/libaudit.conf, plocate's index, ...) are unreadable in the guest too, even to its root,
 # since the file servers run as you; anything writing there, or copying from
 # /usr/share/factory, failed. List them for this launch, in an extra initramfs
 # part, so the guest gives each an empty one of its own. Unreadable files
@@ -70,7 +90,7 @@ trap cleanup EXIT
 mkdir -p "$RUN/extra/sandbox"
 {
   find /etc /var /opt -type d ! -readable -prune -print
-  find /etc /usr/share/factory -type f ! -readable -print
+  find /etc /var/lib /usr/share/factory -type f ! -readable -print
 } 2>/dev/null >"$RUN/extra/sandbox/unreadable" || true
 (cd "$RUN/extra" && bsdtar --format newc -cf - sandbox) | cat "$initrd" - >"$RUN/initrd"
 
@@ -136,9 +156,22 @@ for d in "${SHARES[@]}"; do
 done
 # ~/Sandbox is the one read-write folder, for moving files in and out.
 mkdir -p "$SHARE"
-serve share "$SHARE" read-file,read-dir,write-file,truncate,make-reg,make-dir,make-sym,remove-file,remove-dir,refer
+RW=read-file,read-dir,write-file,truncate,make-reg,make-dir,make-sym,remove-file,remove-dir,refer
+serve share "$SHARE" "$RW"
+tags=("${SHARES[@]}" share)
 
-for tag in "${SHARES[@]}" share; do
+# --channel: a package cache kept on the host across sandboxes, so switching to
+# the same channel again doesn't download gigabytes again. Packages untouched for
+# 30 days are pruned. A guest can write junk here, but pacman checks every
+# package's signature before installing it.
+if [[ -n $CHANNEL ]]; then
+  mkdir -p "$PKG"
+  find "$PKG" -type f -mtime +30 -delete 2>/dev/null || true
+  serve pkgcache "$PKG" "$RW"
+  tags+=(pkgcache)
+fi
+
+for tag in "${tags[@]}"; do
   for _ in {1..50}; do [[ -S $RUN/$tag.sock ]] && break; sleep 0.05; done
   [[ -S $RUN/$tag.sock ]] || die "virtiofsd for $tag did not start"
 done
@@ -151,11 +184,11 @@ done
 pids+=($!)
 
 qemu-system-x86_64 \
-  -name omarchy-sandbox \
+  -name "omarchy-sandbox${CHANNEL:+-$CHANNEL}" \
   -machine q35,accel=kvm,memory-backend=mem -cpu host -smp "$(($(nproc) / 2))" -m "$MEM" \
   -object "memory-backend-memfd,id=mem,size=$MEM,share=on" \
   -kernel "$kernel" -initrd "$RUN/initrd" \
-  -append "console=ttyS0 quiet loglevel=3 rw sbuser=$USER ${disk:+sbdisk=1} $(printf 'systemd.mask=%s ' "${MASK[@]}")" \
+  -append "console=ttyS0 quiet loglevel=3 rw sbuser=$USER ${disk:+sbdisk=1} ${CHANNEL:+sbchannel=$CHANNEL} ${FULL:+sbfull=1} $(printf 'systemd.mask=%s ' "${MASK[@]}")" \
   "${fsdevs[@]}" "${DISK[@]}" \
   -vga none -device virtio-vga-gl \
   -display gtk,gl=on,show-menubar=off,grab-on-hover=on,zoom-to-fit=on \

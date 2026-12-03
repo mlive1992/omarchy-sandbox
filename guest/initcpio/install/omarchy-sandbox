@@ -8,6 +8,9 @@ build() {
     add_file "$src/../bin/omarchy-sandbox-clipboard" /sandbox/omarchy-sandbox-clipboard 755
     add_file "$src/omarchy-sandbox-resize" /sandbox/omarchy-sandbox-resize 755
     add_file "$src/pacman" /sandbox/pacman 755
+    add_file "$src/boot-tool" /sandbox/boot-tool 755
+    add_file "$src/kernel-link" /sandbox/kernel-link 755
+    add_file "$src/omarchy-sandbox-channel" /sandbox/omarchy-sandbox-channel 755
     add_runscript
 }
 
