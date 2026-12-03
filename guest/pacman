@@ -1,0 +1,23 @@
+#!/bin/bash
+
+# omarchy-sandbox: pacman with the bootloader, boot-image and DKMS hooks off.
+# The guest never boots from its own /boot (the launcher hands QEMU the
+# kernel), so those hooks only fail here, and their errors abort Omarchy's
+# updates and channel switches. They're picked by what they run rather than
+# their names, since channel upgrades add and rename them. Omarchy runs
+# `pacman` by name and the guest's sudo looks in /usr/local/bin first.
+# shortcut: a boot hook that a transaction itself installs still runs that once,
+# so the first channel switch can still report its error; rerun the update.
+
+masks=/etc/omarchy-sandbox/pacman-hooks
+
+if [[ $EUID == 0 ]]; then
+  mkdir -p "$masks"
+  for hook in /usr/share/libalpm/hooks/*.hook /etc/pacman.d/hooks/*.hook; do
+    [[ -f $hook ]] && grep -qiE 'limine|mkinitcpio|initcpio|dkms|/boot' "$hook" &&
+      ln -sfn /dev/null "$masks/${hook##*/}"
+  done
+fi
+
+# Later hook folders win, so the disabled copies override the real hooks.
+exec /usr/bin/pacman --hookdir /etc/pacman.d/hooks --hookdir "$masks" "$@"

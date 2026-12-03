@@ -126,8 +126,13 @@ serve() {
 
 # Allowlist, not blocklist: /home, /root, /run and /tmp are never shared.
 # shortcut: cache=always never sees host changes made while a sandbox runs; fine for a throwaway session.
+# /var is the host's live state (logs, the file index, package databases) and
+# changes under a running sandbox, so it re-checks instead: a cached file the
+# host had replaced failed with "Stale file handle".
 for d in "${SHARES[@]}"; do
-  serve "$d" "/$d" read-file,read-dir --readonly --cache always
+  cache=always
+  [[ $d == var ]] && cache=auto
+  serve "$d" "/$d" read-file,read-dir --readonly --cache "$cache"
 done
 # ~/Sandbox is the one read-write folder, for moving files in and out.
 mkdir -p "$SHARE"

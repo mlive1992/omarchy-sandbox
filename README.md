@@ -113,6 +113,33 @@ of RAM. Sizes are in `G` or `T`.
 - **The trade-off:** writes go to your SSD, so they're slower than RAM, and the
   data is on disk while the sandbox runs.
 
+### Trying another Omarchy channel
+
+You can test a plugin or app on RC, Edge or Dev without switching your system:
+
+```bash
+omarchy-sandbox --disk 50G
+```
+
+Then, inside the sandbox, run `omarchy channel set rc` (or `edge`, `dev`). Your
+host stays on its own channel. A switch upgrades hundreds of packages, so give it
+room: going from Stable to Dev wrote about 21 GB, and Omarchy wants 10 GB free
+on top of that. The disk file only takes what's written, and it's deleted on close.
+
+What to expect:
+
+- **The sandbox keeps running your host's kernel.** The channel's kernel package
+  gets installed but isn't booted, so use it for userland testing (shell
+  plugins, Hyprland, configs, apps), not for kernel behavior.
+- **Bootloader steps are skipped.** The sandbox has no real `/boot`, so pacman's
+  Limine, boot-image and DKMS hooks are turned off inside it. A hook that the
+  switch itself installs still runs once and reports an error; run
+  `omarchy update` afterwards and the update finishes.
+- **A few migrations still report errors**: ones that rebuild the boot image or
+  manage btrfs snapshots. The channel switch itself completes.
+- **Dev's source checkout lives in the sandbox's home**, so each sandbox clones
+  it again.
+
 ## How it works
 
 ```

@@ -84,7 +84,10 @@ sandbox_mount() {
     awk -F: -v u="$user" '{ print $1 ":" ($1 == u ? "" : "!*") ":20000::::::" }' "$e/passwd" >"$e/shadow"
     awk -F: '{ print $1 ":!*::" $4 }' "$e/group" >"$e/gshadow"
     chmod 0600 "$e/shadow" "$e/gshadow"
-    printf 'root ALL=(ALL:ALL) ALL\n%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$user" >"$e/sudoers"
+    # sudo looks in /usr/local/bin first, for the pacman wrapper; sudoers.d is
+    # the guest's own empty folder, so the dev channel can add its path there.
+    printf '%s\n' 'Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/bin"' \
+        'root ALL=(ALL:ALL) ALL' "$user ALL=(ALL:ALL) NOPASSWD: ALL" '@includedir /etc/sudoers.d' >"$e/sudoers"
     chmod 0440 "$e/sudoers"
     # Only start the services a desktop needs; the host's VPNs, printers,
     # snapshots and timers stay off.
@@ -97,15 +100,9 @@ sandbox_mount() {
     mkdir -p "$e/systemd/journald.conf.d"
     printf '[Journal]\nStorage=volatile\n' >"$e/systemd/journald.conf.d/omarchy-sandbox.conf"
 
-    # The guest never boots from its own /boot (the launcher hands QEMU the
-    # kernel), so pacman hooks for the bootloader, boot images and DKMS drivers
-    # only fail here and abort kernel upgrades, e.g. when switching channels.
-    mkdir -p "$e/pacman.d/hooks"
-    for h in "$root"/usr/share/libalpm/hooks/* "$e"/pacman.d/hooks/*; do
-        case ${h##*/} in
-        *limine* | *mkinitcpio* | *dkms*) ln -sfn /dev/null "$e/pacman.d/hooks/${h##*/}" ;;
-        esac
-    done
+    # pacman with the bootloader, boot-image and DKMS hooks off; see guest/pacman.
+    mkdir -p "$root/usr/local/bin"
+    cp /sandbox/pacman "$root/usr/local/bin/pacman"
 
     # Fresh home from /etc/skel, as Omarchy provisions a new user; the host home
     # is never shared. Neovim's 79 MB of plugins get an overlay instead of a copy.
