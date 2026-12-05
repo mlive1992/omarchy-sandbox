@@ -1,9 +1,11 @@
 #!/bin/bash
 
 # omarchy:summary=Open a disposable Omarchy desktop that is wiped when its window closes
-# omarchy:args=[--no-net] [--disk SIZE] [--channel stable|rc|edge|dev [--full]]
+# omarchy:args=[--no-net] [--clipboard] [--disk SIZE] [--channel stable|rc|edge|dev [--full]]
 
 set -euo pipefail
+# Everything it makes (disk image, logs, sockets) is yours alone.
+umask 077
 
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-sandbox
@@ -17,6 +19,7 @@ NET=(-nic user,model=virtio-net-pci)
 DISK_SIZE=
 CHANNEL=
 FULL=
+CLIPBOARD=
 PKG=$CACHE/pkg
 
 die() { echo "omarchy-sandbox: $*" >&2; exit 1; }
@@ -24,6 +27,7 @@ die() { echo "omarchy-sandbox: $*" >&2; exit 1; }
 while (($#)); do
   case $1 in
   --no-net) NET=(-nic none) ;;
+  --clipboard) CLIPBOARD=1 ;;
   --disk)
     DISK_SIZE=${2:-}
     [[ $DISK_SIZE =~ ^[1-9][0-9]*[GT]$ ]] || die "--disk needs a size like 20G"
@@ -35,7 +39,7 @@ while (($#)); do
     shift
     ;;
   --full) FULL=1 ;;
-  *) die "unknown option: $1 (use --no-net, --disk SIZE, --channel NAME or --full)" ;;
+  *) die "unknown option: $1 (use --no-net, --clipboard, --disk SIZE, --channel NAME or --full)" ;;
   esac
   shift
 done
@@ -91,6 +95,15 @@ mkdir -p "$RUN/extra/sandbox"
 {
   find /etc /var /opt -type d ! -readable -prune -print
   find /etc /var/lib /usr/share/factory -type f ! -readable -print
+  # The guest gets only the /var it needs: the package database and cache,
+  # Omarchy's state, system Flatpaks and the font cache. Logs (the journal is
+  # readable to wheel), spools and other services' state start out empty.
+  keep=" cache cache/fontconfig cache/pacman lib lib/flatpak lib/omarchy lib/pacman "
+  for p in /var/* /var/cache/* /var/lib/*; do
+    [[ -d $p && ! -L $p && $keep != *" ${p#/var/} "* ]] && echo "$p"
+  done
+  # The boot command line names the host's disks and encryption.
+  ls -d /etc/kernel/cmdline /etc/default/limine
 } 2>/dev/null >"$RUN/extra/sandbox/unreadable" || true
 (cd "$RUN/extra" && bsdtar --format newc -cf - sandbox) | cat "$initrd" - >"$RUN/initrd"
 
@@ -176,19 +189,26 @@ for tag in "${tags[@]}"; do
   [[ -S $RUN/$tag.sock ]] || die "virtiofsd for $tag did not start"
 done
 
-# Clipboard: the bridge connects once QEMU has created the serial port's socket.
-(
-  for _ in {1..100}; do [[ -S $RUN/clipboard.sock ]] && break; sleep 0.1; done
-  exec "$SRC/bin/omarchy-sandbox-clipboard" "$RUN/clipboard.sock"
-) &
-pids+=($!)
+# --clipboard shares copies both ways (text and PNG). Off by default: code in
+# the sandbox can't read what you copy on the host, or put things in your clipboard.
+CLIP=()
+if [[ -n $CLIPBOARD ]]; then
+  # The bridge connects once QEMU has created the serial port's socket.
+  (
+    for _ in {1..100}; do [[ -S $RUN/clipboard.sock ]] && break; sleep 0.1; done
+    exec "$SRC/bin/omarchy-sandbox-clipboard" "$RUN/clipboard.sock"
+  ) &
+  pids+=($!)
+  CLIP=(-chardev "socket,id=clipboard,path=$RUN/clipboard.sock,server=on,wait=off"
+    -device virtserialport,chardev=clipboard,name=org.omarchy.sandbox.clipboard)
+fi
 
 qemu-system-x86_64 \
   -name "omarchy-sandbox${CHANNEL:+-$CHANNEL}" \
   -machine q35,accel=kvm,memory-backend=mem -cpu host -smp "$(($(nproc) / 2))" -m "$MEM" \
   -object "memory-backend-memfd,id=mem,size=$MEM,share=on" \
   -kernel "$kernel" -initrd "$RUN/initrd" \
-  -append "console=ttyS0 quiet loglevel=3 rw sbuser=$USER ${disk:+sbdisk=1} ${CHANNEL:+sbchannel=$CHANNEL} ${FULL:+sbfull=1} $(printf 'systemd.mask=%s ' "${MASK[@]}")" \
+  -append "console=ttyS0 quiet loglevel=3 rw sbuser=$USER ${disk:+sbdisk=1} ${CHANNEL:+sbchannel=$CHANNEL} ${FULL:+sbfull=1} ${CLIPBOARD:+sbclipboard=1} $(printf 'systemd.mask=%s ' "${MASK[@]}")" \
   "${fsdevs[@]}" "${DISK[@]}" \
   -vga none -device virtio-vga-gl \
   -display gtk,gl=on,show-menubar=off,grab-on-hover=on,zoom-to-fit=on \
@@ -196,9 +216,7 @@ qemu-system-x86_64 \
   "${NET[@]}" \
   -audiodev pipewire,id=snd -device virtio-sound-pci,audiodev=snd \
   -device virtio-balloon-pci,free-page-reporting=on \
-  -device virtio-serial-pci \
-  -chardev "socket,id=clipboard,path=$RUN/clipboard.sock,server=on,wait=off" \
-  -device virtserialport,chardev=clipboard,name=org.omarchy.sandbox.clipboard \
+  -device virtio-serial-pci "${CLIP[@]}" \
   -chardev "socket,id=serial,path=$RUN/serial.sock,server=on,wait=off,logfile=$LOG" \
   -serial chardev:serial \
   -qmp "unix:$RUN/qmp.sock,server=on,wait=off"

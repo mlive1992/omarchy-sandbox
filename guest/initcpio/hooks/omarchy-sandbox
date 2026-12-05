@@ -153,12 +153,15 @@ first_boot() {
     chown "$ids" "$home/Sandbox" /sb/up/nvim
     [ -d "/sb/lower/etc/skel/$nvim" ] && mkdir -p "$home/$nvim"
 
-    # Desktop-session helpers: the clipboard bridge to the host, and following the window's size.
+    # Desktop-session helpers: following the window's size, and with --clipboard
+    # the clipboard bridge to the host.
     mkdir -p "$e/udev/rules.d" "$e/systemd/user/graphical-session.target.wants"
-    echo "SUBSYSTEM==\"virtio-ports\", ATTR{name}==\"org.omarchy.sandbox.clipboard\", OWNER=\"$user\"" \
-        >"$e/udev/rules.d/90-omarchy-sandbox.rules"
-    session_service omarchy-sandbox-clipboard "Share the clipboard with the host" \
-        /dev/virtio-ports/org.omarchy.sandbox.clipboard
+    if [ "$sbclipboard" = 1 ]; then
+        echo "SUBSYSTEM==\"virtio-ports\", ATTR{name}==\"org.omarchy.sandbox.clipboard\", OWNER=\"$user\"" \
+            >"$e/udev/rules.d/90-omarchy-sandbox.rules"
+        session_service omarchy-sandbox-clipboard "Share the clipboard with the host" \
+            /dev/virtio-ports/org.omarchy.sandbox.clipboard
+    fi
     session_service omarchy-sandbox-resize "Follow the sandbox window's size"
     # --channel: switch to it at the first login, once.
     # --full switches the whole system; otherwise only Omarchy, Hyprland and Quickshell.

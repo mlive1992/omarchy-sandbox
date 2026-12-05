@@ -36,8 +36,8 @@ system and costs no disk space.
   desktop resizes to match.
 - **Shared folder.** `~/Sandbox` on your host is `~/Sandbox` in the guest,
   read-write, for moving files in and out.
-- **Two-way clipboard** for text and images. Copies that password managers
-  mark as secret are never shared.
+- **Two-way clipboard** for text and images, with `--clipboard`. Copies that
+  password managers mark as secret are never shared.
 - **Drag handle.** Hover the window's top edge and a bar appears; drag it to
   move the window, double-click it to toggle tiling.
 - **Sound.** Apps in the sandbox play through your speakers, via a virtual
@@ -78,6 +78,7 @@ Open **Sandbox** from the app grid (Super+Alt+Space), or:
 ```bash
 omarchy-sandbox                         # open a sandbox
 omarchy-sandbox --no-net                # no network at all
+omarchy-sandbox --clipboard             # share the clipboard with the sandbox
 omarchy-sandbox --disk 20G              # room for big installs, on disk instead of RAM
 omarchy-sandbox --channel edge          # a sandbox switched to another Omarchy channel
 OMARCHY_SANDBOX_MEM=4G omarchy-sandbox  # more RAM for the guest (default 3G)
@@ -187,11 +188,11 @@ but pacman checks every package's signature before installing it.
 
 ```
 host                                    guest (QEMU/KVM window)
-/usr /etc /var /opt ── virtiofs, ──────▶ read-only lower layers
+/usr /etc /var /opt ── virtiofs, ──────▶ read-only lower layers (most of /var hidden)
                        read-only         + writable upper layer = /  (RAM, or a disk file with
                                            --disk; wiped on close)
 ~/Sandbox ─────────── virtiofs ────────▶ ~/Sandbox (read-write)
-clipboard ◀────────── virtio-serial ───▶ clipboard
+clipboard ◀────────── virtio-serial ───▶ clipboard (with --clipboard)
 your kernel + a 15 MB initramfs ───────▶ boots straight into Omarchy's Hyprland
 ```
 
@@ -201,7 +202,8 @@ your kernel + a 15 MB initramfs ───────▶ boots straight into Oma
   folders below, a tmpfs on top (or, with `--disk`, an ext4 file the host
   formats and deletes afterwards), a fresh home from `/etc/skel`, and the host's
   own services switched off (VPNs, printers, snapshots, timers).
-- `bin/omarchy-sandbox-clipboard` runs on both sides to sync the clipboard.
+- With `--clipboard`, `bin/omarchy-sandbox-clipboard` runs on both sides to
+  sync the clipboard. Each side accepts only text and PNG, up to 16 MiB a copy.
 - `guest/omarchy-sandbox-resize` makes the guest follow the window's size.
 - The repo root is also an Omarchy shell plugin (`manifest.json`, `Handle.qml`)
   that draws the drag handle.
@@ -220,15 +222,22 @@ Tested on the `linux-omarchy` kernel with an Intel + NVIDIA laptop.
 The sandbox is a KVM virtual machine, so what runs inside it can't touch your
 host's processes or files beyond what is shared:
 
-- **Read-only:** your host's `/usr`, `/etc`, `/var` and `/opt`, limited to what
-  your user can already read. Files only root can read stay unreadable.
+- **Read-only:** your host's `/usr`, `/etc` and `/opt`, limited to what your user
+  can already read, since the sandbox runs your installed Omarchy. Files only
+  root can read, and the boot command line (it names your disks), start out empty.
+- **`/var`:** only the package database and cache, Omarchy's own state, system
+  Flatpaks and the font cache. Logs (including the system journal), spools and
+  other services' state start out empty.
 - **Read-write:** `~/Sandbox` only.
-- **Clipboard:** shared both ways.
+- **Clipboard:** not shared, unless you pass `--clipboard`. Then text and images
+  go both ways, except copies password managers mark as secret.
 - **Network:** QEMU's user-mode network, which can reach the internet and also
   services on your host (at `10.0.2.2`). Use `--no-net` for untrusted things.
 - Inside, your user has an empty password: `sudo` asks once per session and Enter
   answers it. That's fine for a throwaway machine, but don't treat the guest as a
   secure place.
+- The sandbox's files on your host (the `--disk` image, logs) are readable by
+  you alone.
 
 ## Known limits
 
