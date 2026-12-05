@@ -10,7 +10,15 @@ umask 077
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-sandbox
 RUN=${XDG_RUNTIME_DIR:?}/omarchy-sandbox/$$
-SHARES=(usr etc var opt)
+SHARES=(usr etc opt)
+# The only parts of /var the guest gets: the package database and cache,
+# Omarchy's state, system Flatpaks and the font cache. Logs (the journal is
+# readable to wheel), spools and other services' state are never shared.
+VAR_KEEP=(lib/pacman cache/pacman lib/omarchy lib/flatpak cache/fontconfig)
+# Host identity files in /etc: the file server refuses to open them, and the
+# guest has its own. The boot command line names the host's disks and encryption.
+# The globs catch backups, like the fstab.<date>.back the installer leaves.
+ETC_HIDE=(/etc/machine-id* /etc/hostname* /etc/fstab* /etc/crypttab* /etc/kernel/cmdline* /etc/default/limine*)
 SHARE=$HOME/Sandbox
 MEM=${OMARCHY_SANDBOX_MEM:-3G}
 # Boot-time cache rebuilds: the host already did them and the guest throws its copy away.
@@ -92,19 +100,20 @@ trap cleanup EXIT
 # part, so the guest gives each an empty one of its own. Unreadable files
 # elsewhere in /usr are left alone: pacman replaces files rather than edit them.
 mkdir -p "$RUN/extra/sandbox"
+var=()
+for rel in "${VAR_KEEP[@]}"; do
+  [[ -d /var/$rel && ! -L /var/$rel ]] && var+=("/var/$rel")
+done
 {
-  find /etc /var /opt -type d ! -readable -prune -print
-  find /etc /var/lib /usr/share/factory -type f ! -readable -print
-  # The guest gets only the /var it needs: the package database and cache,
-  # Omarchy's state, system Flatpaks and the font cache. Logs (the journal is
-  # readable to wheel), spools and other services' state start out empty.
-  keep=" cache cache/fontconfig cache/pacman lib lib/flatpak lib/omarchy lib/pacman "
-  for p in /var/* /var/cache/* /var/lib/*; do
-    [[ -d $p && ! -L $p && $keep != *" ${p#/var/} "* ]] && echo "$p"
-  done
-  # The boot command line names the host's disks and encryption.
-  ls -d /etc/kernel/cmdline /etc/default/limine
+  find /etc /opt "${var[@]}" -type d ! -readable -prune -print
+  find /etc "${var[@]}" /usr/share/factory -type f ! -readable -print
+  ls -d "${ETC_HIDE[@]}"
 } 2>/dev/null >"$RUN/extra/sandbox/unreadable" || true
+# The guest mounts each kept /var folder from its own share: "<tag> <path>" per line.
+for dir in "${var[@]}"; do
+  tag=var${dir#/var}
+  echo "${tag//\//-} ${dir#/}"
+done >"$RUN/extra/sandbox/var"
 (cd "$RUN/extra" && bsdtar --format newc -cf - sandbox) | cat "$initrd" - >"$RUN/initrd"
 
 # Each sandbox logs its boot console to its own file, so running several at once
@@ -140,16 +149,21 @@ if [[ -n $DISK_SIZE ]]; then
 fi
 
 fsdevs=()
-# serve <tag> <host dir> <landlock rights> [virtiofsd options]
+# serve <tag> <host dir> <rights:path>... -- [virtiofsd options]
 serve() {
-  local tag=$1 dir=$2 rights=$3
-  shift 3
+  local tag=$1 dir=$2 rules=()
+  shift 2
+  while [[ $1 != -- ]]; do
+    rules+=(--landlock-rule "path-beneath:$1")
+    shift
+  done
+  shift
   # virtiofsd's own sandbox needs root, so Landlock confines each server to its share instead.
   setpriv --landlock-access fs \
     --landlock-rule "path-beneath:execute,read-file,read-dir:/usr" \
     --landlock-rule "path-beneath:read-file:/etc/ld.so.cache" \
     --landlock-rule "path-beneath:read-file,read-dir:/proc" \
-    --landlock-rule "path-beneath:$rights:$dir" \
+    "${rules[@]}" \
     --landlock-rule "path-beneath:read-dir,read-file,write-file,truncate,make-reg,make-sock,remove-file:$RUN" \
     /usr/lib/virtiofsd --shared-dir "$dir" --socket-path "$RUN/$tag.sock" \
     --sandbox none --inode-file-handles=never --no-announce-submounts --log-level error "$@" &
@@ -157,21 +171,39 @@ serve() {
   fsdevs+=(-chardev "socket,id=fs-$tag,path=$RUN/$tag.sock" -device "vhost-user-fs-pci,chardev=fs-$tag,tag=$tag")
 }
 
-# Allowlist, not blocklist: /home, /root, /run and /tmp are never shared.
+# readable <dir> <hidden path>...: Landlock rules to read everything under dir
+# except the hidden paths. Symlinks get none: the guest resolves them itself.
+readable() {
+  local dir=$1 p h
+  shift
+  for p in "$dir"/* "$dir"/.[!.]*; do
+    [[ -e $p && ! -L $p ]] || continue
+    for h; do [[ $h == "$p" ]] && continue 2; done
+    for h; do [[ $h == "$p"/* ]] && { readable "$p" "$@"; continue 2; }; done
+    echo "read-file:$p"
+  done
+}
+
+# Allowlist, not blocklist: /home, /root, /run, /tmp and most of /var are never shared.
 # shortcut: cache=always never sees host changes made while a sandbox runs; fine for a throwaway session.
-# /var is the host's live state (logs, the file index, package databases) and
-# changes under a running sandbox, so it re-checks instead: a cached file the
-# host had replaced failed with "Stale file handle".
-for d in "${SHARES[@]}"; do
-  cache=always
-  [[ $d == var ]] && cache=auto
-  serve "$d" "/$d" read-file,read-dir --readonly --cache "$cache"
+mapfile -t etc < <(readable /etc "${ETC_HIDE[@]}")
+serve etc /etc read-dir:/etc "${etc[@]}" -- --readonly --cache always
+serve usr /usr read-file,read-dir:/usr -- --readonly --cache always
+serve opt /opt read-file,read-dir:/opt -- --readonly --cache always
+tags=("${SHARES[@]}")
+# /var is the host's live state and changes under a running sandbox, so it
+# re-checks instead: a cached file the host had replaced failed with "Stale file handle".
+for dir in "${var[@]}"; do
+  tag=var${dir#/var}
+  tag=${tag//\//-}
+  serve "$tag" "$dir" "read-file,read-dir:$dir" -- --readonly --cache auto
+  tags+=("$tag")
 done
 # ~/Sandbox is the one read-write folder, for moving files in and out.
 mkdir -p "$SHARE"
 RW=read-file,read-dir,write-file,truncate,make-reg,make-dir,make-sym,remove-file,remove-dir,refer
-serve share "$SHARE" "$RW"
-tags=("${SHARES[@]}" share)
+serve share "$SHARE" "$RW:$SHARE" --
+tags+=(share)
 
 # --channel: a package cache kept on the host across sandboxes, so switching to
 # the same channel again doesn't download gigabytes again. Packages untouched for
@@ -180,7 +212,7 @@ tags=("${SHARES[@]}" share)
 if [[ -n $CHANNEL ]]; then
   mkdir -p "$PKG"
   find "$PKG" -type f -mtime +30 -delete 2>/dev/null || true
-  serve pkgcache "$PKG" "$RW"
+  serve pkgcache "$PKG" "$RW:$PKG" --
   tags+=(pkgcache)
 fi
 

@@ -188,8 +188,8 @@ but pacman checks every package's signature before installing it.
 
 ```
 host                                    guest (QEMU/KVM window)
-/usr /etc /var /opt ── virtiofs, ──────▶ read-only lower layers (most of /var hidden)
-                       read-only         + writable upper layer = /  (RAM, or a disk file with
+/usr /etc /opt ─────── virtiofs, ──────▶ read-only lower layers
+a few /var folders     read-only         + writable upper layer = /  (RAM, or a disk file with
                                            --disk; wiped on close)
 ~/Sandbox ─────────── virtiofs ────────▶ ~/Sandbox (read-write)
 clipboard ◀────────── virtio-serial ───▶ clipboard (with --clipboard)
@@ -223,11 +223,14 @@ The sandbox is a KVM virtual machine, so what runs inside it can't touch your
 host's processes or files beyond what is shared:
 
 - **Read-only:** your host's `/usr`, `/etc` and `/opt`, limited to what your user
-  can already read, since the sandbox runs your installed Omarchy. Files only
-  root can read, and the boot command line (it names your disks), start out empty.
+  can already read, since the sandbox runs your installed Omarchy. Your machine's
+  identity files (`machine-id`, `hostname`, `fstab`, `crypttab`, the boot command
+  line, and their backups) are never served: the file server refuses to open
+  them, so even root in the sandbox can't read them.
 - **`/var`:** only the package database and cache, Omarchy's own state, system
-  Flatpaks and the font cache. Logs (including the system journal), spools and
-  other services' state start out empty.
+  Flatpaks and the font cache are shared, each on its own. The rest (logs
+  including the system journal, spools, other services' state) never leaves
+  your host; the sandbox starts its own.
 - **Read-write:** `~/Sandbox` only.
 - **Clipboard:** not shared, unless you pass `--clipboard`. Then text and images
   go both ways, except copies password managers mark as secret.

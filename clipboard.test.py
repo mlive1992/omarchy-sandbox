@@ -17,10 +17,13 @@ p = subprocess.Popen([sys.executable, bridge, sockpath])
 try:
     guest, _ = srv.accept()
     time.sleep(1)
-    # From the guest: only text and PNG, valid base64, at most 16 MiB.
+    # From the guest: only text and PNG, valid base64, at most 16 MiB, whole within 5 s.
     guest.sendall(frame(b"text/html", b"bad-type"))
     guest.sendall(TEXT + b" !!not-base64!!\n")
     guest.sendall(TEXT + b" " + b"A" * (23 << 20) + b"\n")
+    # A copy that stops halfway is dropped after 5 seconds, not glued to the next.
+    guest.sendall(TEXT + b" aGFsZi")
+    time.sleep(6)
     guest.sendall(frame(TEXT, b"from-guest"))
     time.sleep(2.5)
     assert paste() == b"from-guest", paste()

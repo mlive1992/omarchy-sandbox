@@ -3,20 +3,37 @@
 # the host, /dev/virtio-ports/org.omarchy.sandbox.clipboard in the guest. Only
 # runs with omarchy-sandbox --clipboard.
 # Wire format: one line per copy, "<mime> <base64 data>\n". Text and PNG only,
-# at most MAX bytes; anything else from the other side is dropped unread.
+# at most MAX bytes. Every read has a byte cap and a deadline: a copy that's too
+# big, malformed, or doesn't arrive whole in time is dropped.
 
-import base64, binascii, ctypes, os, signal, socket, stat, subprocess, sys, threading, time
+import base64, binascii, ctypes, os, select, signal, socket, stat, subprocess, sys, threading, time
 
 TYPES = (b"text/plain;charset=utf-8", b"image/png")
 MAX = 16 << 20  # bytes per copy: a 4K screenshot fits
 LINE = max(map(len, TYPES)) + 1 + (MAX + 2) // 3 * 4 + 1
+SECONDS = 5  # to read one copy, from a clipboard owner or the other side
+
+
+def read_all(fd, limit=MAX, seconds=SECONDS):
+    """Read fd to EOF, or None if that's over limit bytes or takes over seconds."""
+    out, end = bytearray(), time.monotonic() + seconds
+    while len(out) <= limit:
+        left = end - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            return None
+        chunk = os.read(fd, 1 << 16)
+        if not chunk:
+            return bytes(out)
+        out += chunk
+    return None
+
 
 # Run by `wl-paste --watch` for each new copy, with that copy's data on stdin and
 # its state in the environment, both from the same selection: a password
 # manager's copy is "sensitive", and is never sent.
 if sys.argv[1] == "--frame":
-    data = sys.stdin.buffer.read(MAX + 1)
-    if os.environ.get("CLIPBOARD_STATE") == "data" and 0 < len(data) <= MAX:
+    data = read_all(0) if os.environ.get("CLIPBOARD_STATE") == "data" else None
+    if data:
         sys.stdout.buffer.write(sys.argv[2].encode() + b" " + base64.b64encode(data) + b"\n")
     sys.exit()
 
@@ -28,15 +45,20 @@ if on_host:
     fd = sock.fileno()
 else:
     fd = os.open(path, os.O_RDWR)  # a virtio port opens only once, so share the fd
-# Buffered both ways: images are megabytes, and raw streams read a byte at a time and write partially.
-reader = os.fdopen(os.dup(fd), "rb")
-writer = os.fdopen(os.dup(fd), "wb")
+writer = os.fdopen(os.dup(fd), "wb")  # buffered: raw streams write partially
 
-lock = threading.Lock()
+lock = threading.Lock()  # guards last
+write_lock = threading.Lock()  # one frame at a time on the wire
 
 
 def paste(mime):
-    return subprocess.run(["wl-paste", "--no-newline", "--type", mime], capture_output=True).stdout
+    p = subprocess.Popen(["wl-paste", "--no-newline", "--type", mime],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        return read_all(p.stdout.fileno())
+    finally:
+        p.kill()
+        p.wait()
 
 
 # What each type last held, sent or received, so a copy doesn't bounce back.
@@ -59,31 +81,41 @@ def send_changes(mime):
             if last[mime] == data:
                 continue
             last[mime] = data
+        with write_lock:
             writer.write(line)
             writer.flush()
 
 
 def frames():
+    buf, started = bytearray(), 0.0
     while True:
-        line = reader.readline(LINE)
-        if not line:
-            if on_host:
-                return  # QEMU is gone
-            time.sleep(0.5)  # the guest's port reads EOF until the host side connects
-            continue
-        if not line.endswith(b"\n"):  # too long: skip to the end of this frame
-            while line and not line.endswith(b"\n"):
-                line = reader.readline(LINE)
-            continue
-        mime, _, data = line[:-1].partition(b" ")
-        if mime not in TYPES:
-            continue
-        try:
-            data = base64.b64decode(data, validate=True)
-        except binascii.Error:
-            continue
-        if 0 < len(data) <= MAX:
-            yield mime, data
+        if select.select([fd], [], [], 1)[0]:
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                if on_host:
+                    return  # QEMU is gone
+                time.sleep(0.5)  # the guest's port reads EOF until the host side connects
+                continue
+            if not buf:
+                started = time.monotonic()
+            buf += chunk
+        while (end := buf.find(b"\n")) >= 0:
+            line = bytes(buf[:end])
+            del buf[:end + 1]
+            started = time.monotonic()
+            mime, _, data = line.partition(b" ")
+            if mime not in TYPES:
+                continue
+            try:
+                data = base64.b64decode(data, validate=True)
+            except binascii.Error:
+                continue
+            if 0 < len(data) <= MAX:
+                yield mime, data
+        # Too big or too slow: drop it. What's left of it arrives without a
+        # type in front (base64 has no spaces), so it's dropped too.
+        if len(buf) > LINE or (buf and time.monotonic() - started > SECONDS):
+            buf.clear()
 
 
 def receive():
@@ -94,8 +126,11 @@ def receive():
         # found), so confirm and retry; revisit if copies still go missing.
         for _ in range(5):
             # wl-copy forks a server that keeps any inherited pipe open, so give it none.
-            subprocess.run(["wl-copy", "--type", mime.decode()], input=data,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                subprocess.run(["wl-copy", "--type", mime.decode()], input=data,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=SECONDS)
+            except subprocess.TimeoutExpired:
+                continue
             time.sleep(0.3)
             if paste(mime.decode()) == data:
                 break

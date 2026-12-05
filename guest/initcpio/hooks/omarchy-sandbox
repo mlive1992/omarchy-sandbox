@@ -7,8 +7,7 @@ run_hook() {
 # upper_dirs <etc/a/b>: create the overlay's upper folders along a path, each with
 # the host folder's owner and mode, since a merged folder takes its upper's.
 upper_dirs() {
-    rest=$1
-    at=
+    local rest=$1 at= part
     while [ -n "$rest" ]; do
         part=${rest%%/*}
         if [ "$part" = "$rest" ]; then rest=; else rest=${rest#*/}; fi
@@ -21,10 +20,39 @@ upper_dirs() {
     done
 }
 
+# layer <tag> <path>: the host folder shared as <tag>, read-only, under the
+# writable layer at /<path>.
+layer() {
+    local tag=$1 at=$2 path rel
+    mkdir -p "/sb/lower/$at" "/sb/up/$at" "/sb/wk/$tag" "$root/$at"
+    mount -t virtiofs -o ro "$tag" "/sb/lower/$at" || { err "virtiofs share '$tag' missing"; launch_interactive_shell; }
+    set -- $(stat -c '%u:%g %a' "/sb/lower/$at")
+    chown "$1" "/sb/up/$at"
+    chmod "$2" "/sb/up/$at"
+    # Host folders and files only root can read, listed by the launcher, get
+    # empty ones of the guest's own, with the host's owner and mode. Folders
+    # are made "opaque" so overlay never looks below them.
+    while read -r path; do
+        case $path in "/$at/"*) ;; *) continue ;; esac
+        rel=${path#/}
+        if [ -d "/sb/lower/$rel" ]; then
+            upper_dirs "$rel"
+            setfattr -n trusted.overlay.opaque -v y "/sb/up/$rel"
+        elif [ ! -e "/sb/up/$rel" ]; then
+            upper_dirs "${rel%/*}"
+            set -- $(stat -c '%u:%g %a' "/sb/lower/$rel")
+            : >"/sb/up/$rel"
+            chown "$1" "/sb/up/$rel"
+            chmod "$2" "/sb/up/$rel"
+        fi
+    done </sandbox/unreadable
+    mount -t overlay overlay -o "lowerdir=/sb/lower/$at,upperdir=/sb/up/$at,workdir=/sb/wk/$tag" "$root/$at"
+}
+
 # The guest root is a skeleton on a throwaway writable layer: RAM, or with
-# --disk an ext4 disk the host formatted. Host /usr /etc /var /opt arrive
-# read-only over virtiofs, each overlaid by that layer, so every write dies
-# with the VM. A disk sandbox that reboots (Omarchy asks to, after a channel
+# --disk an ext4 disk the host formatted. Host /usr /etc /opt, and the few /var
+# folders the launcher shares, arrive read-only over virtiofs, each overlaid by
+# that layer, so every write dies with the VM. The rest of /var is the guest's own. A disk sandbox that reboots (Omarchy asks to, after a channel
 # switch) comes back with its changes: only the mounts are redone.
 sandbox_mount() {
     root=$1
@@ -46,28 +74,9 @@ sandbox_mount() {
     chmod 0755 /sb/root
     mount --bind /sb/root "$root"
 
-    for d in usr etc var opt; do
-        mkdir -p "/sb/lower/$d" "/sb/up/$d" "/sb/wk/$d" "$root/$d"
-        mount -t virtiofs -o ro "$d" "/sb/lower/$d" || { err "virtiofs share '$d' missing"; launch_interactive_shell; }
-        # Host folders and files only root can read, listed by the launcher, get
-        # empty ones of the guest's own, with the host's owner and mode. Folders
-        # are made "opaque" so overlay never looks below them.
-        while read -r path; do
-            case $path in "/$d/"*) ;; *) continue ;; esac
-            rel=${path#/}
-            if [ -d "/sb/lower/$rel" ]; then
-                upper_dirs "$rel"
-                setfattr -n trusted.overlay.opaque -v y "/sb/up/$rel"
-            elif [ ! -e "/sb/up/$rel" ]; then
-                upper_dirs "${rel%/*}"
-                set -- $(stat -c '%u:%g %a' "/sb/lower/$rel")
-                : >"/sb/up/$rel"
-                chown "$1" "/sb/up/$rel"
-                chmod "$2" "/sb/up/$rel"
-            fi
-        done </sandbox/unreadable
-        mount -t overlay overlay -o "lowerdir=/sb/lower/$d,upperdir=/sb/up/$d,workdir=/sb/wk/$d" "$root/$d"
-    done
+    for d in usr etc opt; do layer "$d" "$d"; done
+    [ -f /sandbox/var ] || : >/sandbox/var
+    while read -r tag at; do layer "$tag" "$at"; done </sandbox/var
 
     e=$root/etc
     ids=$(awk -F: -v u="$user" '$1 == u { print $3 ":" $4 }' "$e/passwd")
@@ -89,11 +98,18 @@ first_boot() {
     ln -s usr/bin sbin
     ln -s usr/lib lib
     ln -s usr/lib lib64
+    # /var as a fresh install has it, around the shared folders mounted above.
+    mkdir -p var/cache var/db var/empty var/lib var/local var/log var/opt var/spool/mail var/tmp
+    chmod 1777 var/tmp
+    ln -s ../run var/run
+    ln -s ../run/lock var/lock
+    ln -s spool/mail var/mail
+    touch var/.updated
 
     # Host secrets stay unreadable (virtiofsd runs as the host user), so replace
     # the files the guest needs instead of copying them up.
     rm -f "$e/fstab" "$e/crypttab" "$e/machine-id" "$e/hostname" "$e/shadow" "$e/gshadow" "$e/sudoers" \
-        "$e/.pwd.lock" "$root/var/lib/systemd/random-seed"
+        "$e/.pwd.lock"
     : >"$e/machine-id"
     echo omarchy-sandbox >"$e/hostname"
     awk -F: -v u="$user" '{ print $1 ":" ($1 == u ? "" : "!*") ":20000::::::" }' "$e/passwd" >"$e/shadow"
