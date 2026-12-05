@@ -11,7 +11,7 @@ SRC=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 BIN=$HOME/.local/bin/omarchy-sandbox
 APPS=$HOME/.local/share/applications
 ICONS=$HOME/.local/share/icons/hicolor
-PLUGIN=$HOME/.config/omarchy/plugins/omarchy-sandbox
+PLUGIN=$HOME/.config/omarchy/plugins/mlive1992.omarchy-sandbox
 
 missing=()
 for pkg in qemu-desktop virtiofsd; do
@@ -38,6 +38,8 @@ fi
 
 gtk-update-icon-cache "$ICONS" &>/dev/null || true
 update-desktop-database "$APPS" &>/dev/null || true
-omarchy plugin enable omarchy-sandbox >/dev/null
+# The shell only knows a plugin folder it has scanned; a fresh link needs a rescan.
+omarchy-shell shell rescanPlugins &>/dev/null || true
+omarchy plugin enable mlive1992.omarchy-sandbox >/dev/null
 
 echo "Installed. Open Sandbox from the app grid (Super+Alt+Space), or run omarchy-sandbox."

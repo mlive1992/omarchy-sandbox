@@ -1,9 +1,10 @@
 {
   "schemaVersion": 1,
-  "id": "omarchy-sandbox",
+  "id": "mlive1992.omarchy-sandbox",
   "name": "Omarchy Sandbox",
   "version": "0.1.0",
   "author": "Mohsen Kazemzadeh",
+  "license": "MIT",
   "description": "Windows Sandbox for Omarchy: disposable Omarchy desktops in a window. This plugin adds the drag handle on sandbox windows; run install.sh for the app.",
   "kinds": [
     "service"

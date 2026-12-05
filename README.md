@@ -26,8 +26,9 @@ system and costs no disk space.
   15 MB boot image cached in `~/.cache`.
 - **A fresh user every time.** The guest gets a clean home from Omarchy's
   defaults. Your real home folder is never shared.
-- **`pacman` works.** `sudo pacman -S anything` inside the sandbox, without a
-  password, reusing your host's package cache instead of downloading again.
+- **`pacman` works.** `sudo pacman -S anything` inside the sandbox, reusing your
+  host's package cache instead of downloading again. The sandbox user has no
+  password: when `sudo` asks, just press Enter.
 - **Full GPU-accelerated Hyprland** in the window (virtio-gpu with VirGL).
 - **Super key goes to the guest.** With the pointer over the window, Super
   shortcuts drive the sandbox's Hyprland, not yours.
@@ -54,7 +55,7 @@ As an Omarchy plugin:
 
 ```bash
 omarchy plugin add https://github.com/mlive1992/omarchy-sandbox --enable
-~/.config/omarchy/plugins/omarchy-sandbox/install.sh
+~/.config/omarchy/plugins/mlive1992.omarchy-sandbox/install.sh
 ```
 
 Or from a checkout:
@@ -67,7 +68,7 @@ omarchy-sandbox/install.sh
 `install.sh` installs `qemu-desktop` and `virtiofsd` if they're missing, puts the
 `omarchy-sandbox` command in `~/.local/bin`, adds "Sandbox" to the app grid, and
 enables the drag-handle plugin. Everything links back to the folder it ran from,
-so `omarchy plugin update omarchy-sandbox` (or `git pull`) updates it in place.
+so `omarchy plugin update mlive1992.omarchy-sandbox` (or `git pull`) updates it in place.
 Run `omarchy restart shell` afterwards to load changes to the drag handle.
 
 ## Use
@@ -131,7 +132,8 @@ omarchy-sandbox --channel edge --full   # the whole system, like `omarchy channe
    50 GB with `--full` (sparse, so only what's written takes space; add
    `--disk 80G` for more).
 2. At the first login, Omarchy's own update terminal opens and switches the
-   sandbox. Dev asks you to confirm, like on a real machine.
+   sandbox. When `sudo` asks for a password, press Enter (the sandbox user has
+   none). Dev also asks you to confirm, like on a real machine.
 3. When it's done, Omarchy offers to reboot: say yes. The sandbox restarts on the
    channel's Hyprland and Omarchy shell, keeping everything the switch changed.
 4. The drag bar reads **Sandbox · edge · host kernel**.
@@ -224,8 +226,9 @@ host's processes or files beyond what is shared:
 - **Clipboard:** shared both ways.
 - **Network:** QEMU's user-mode network, which can reach the internet and also
   services on your host (at `10.0.2.2`). Use `--no-net` for untrusted things.
-- Inside, your user has no password and passwordless `sudo`. That's fine for a
-  throwaway machine, but don't treat the guest as a secure place.
+- Inside, your user has an empty password: `sudo` asks once per session and Enter
+  answers it. That's fine for a throwaway machine, but don't treat the guest as a
+  secure place.
 
 ## Known limits
 
@@ -245,7 +248,7 @@ its log behind until then.
 ## Uninstall
 
 ```bash
-omarchy plugin remove omarchy-sandbox
+omarchy plugin remove mlive1992.omarchy-sandbox
 rm ~/.local/bin/omarchy-sandbox ~/.local/share/applications/omarchy-sandbox.desktop \
    ~/.local/share/icons/hicolor/scalable/apps/omarchy-sandbox.svg
 rm -r ~/.cache/omarchy-sandbox

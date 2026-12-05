@@ -52,12 +52,12 @@ Item {
       id: panel
 
       required property var modelData
-      readonly property var monitor: Hyprland.monitorFor(modelData)
-      readonly property var handles: monitor ? Handles.visibleOn(root.clients, {
-        id: monitor.id,
-        x: modelData.x,
-        y: modelData.y,
-        workspaceId: monitor.activeWorkspace ? monitor.activeWorkspace.id : -1
+      readonly property var monitor: Hyprland.monitorFor(panel.modelData)
+      readonly property var handles: panel.monitor ? Handles.visibleOn(root.clients, {
+        id: panel.monitor.id,
+        x: panel.modelData.x,
+        y: panel.modelData.y,
+        workspaceId: panel.monitor.activeWorkspace ? panel.monitor.activeWorkspace.id : -1
       }) : []
 
       screen: modelData
@@ -73,8 +73,8 @@ Item {
       mask: Region {
         regions: {
           var out = []
-          for (var i = 0; i < repeater.count; i++) {
-            var item = repeater.itemAt(i)
+          for (let i = 0; i < repeater.count; i++) {
+            const item = repeater.itemAt(i)
             if (item) out.push(item.region)
           }
           return out
@@ -134,7 +134,7 @@ Item {
             height: root.barHeight
             topLeftRadius: Style.cornerRadius
             topRightRadius: Style.cornerRadius
-            color: Color.popups.background
+            color: Commons.Color.popups.background
             opacity: handle.shown ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Style.duration(handle.shown ? 180 : 120); easing.type: Easing.OutCubic } }
 
@@ -142,7 +142,7 @@ Item {
               anchors.bottom: parent.bottom
               width: parent.width
               height: 1
-              color: Color.popups.border
+              color: Commons.Color.popups.border
             }
 
             Text {
@@ -153,7 +153,7 @@ Item {
               text: handle.modelData.channel
                 ? strings.t("handle.channel").arg(handle.modelData.channel)
                 : strings.t("handle.title")
-              color: Color.popups.text
+              color: Commons.Color.popups.text
               font.family: Style.font.family
               font.pixelSize: Style.font.body
               font.weight: Font.DemiBold

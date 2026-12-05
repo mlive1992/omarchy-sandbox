@@ -101,9 +101,12 @@ first_boot() {
     chmod 0600 "$e/shadow" "$e/gshadow"
     # sudo looks in /usr/local/bin first, for the pacman wrapper and boot-tool
     # stand-ins; sudoers.d is the guest's own empty folder, so the dev channel
-    # can add its path there.
+    # can add its path there. The guest user's password is empty (see shadow
+    # above), so sudo asks and Enter answers it; it's remembered for the rest of
+    # the session, so a long channel switch doesn't ask again.
     printf '%s\n' 'Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/bin"' \
-        'root ALL=(ALL:ALL) ALL' "$user ALL=(ALL:ALL) NOPASSWD: ALL" '@includedir /etc/sudoers.d' >"$e/sudoers"
+        'Defaults timestamp_timeout=-1' \
+        'root ALL=(ALL:ALL) ALL' "$user ALL=(ALL:ALL) ALL" '@includedir /etc/sudoers.d' >"$e/sudoers"
     chmod 0440 "$e/sudoers"
     # Only start the services a desktop needs; the host's VPNs, printers,
     # snapshots and timers stay off.
